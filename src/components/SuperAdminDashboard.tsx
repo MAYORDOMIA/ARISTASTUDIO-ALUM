@@ -130,6 +130,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [copiedSql, setCopiedSql] = useState(false);
   const [showSqlGuide, setShowSqlGuide] = useState(false);
   const [userSearchTerm, setUserSearchTerm] = useState("");
+  const [userStatusFilter, setUserStatusFilter] = useState<"all" | "active" | "pending" | "incomplete">("all");
   const [logs, setLogs] = useState<ActivityLog[]>([]);
   const [logsError, setLogsError] = useState<string | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
@@ -414,24 +415,93 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const getMissingDbCount = (profile: Profile) =>
     getUserDatabaseMetrics(profile).filter((m) => m.missing).length;
 
-  const renderDatabaseBadges = (profile: Profile) => {
+  const renderDatabaseMatrix = (profile: Profile, compact = false) => {
     const metrics = getUserDatabaseMetrics(profile);
+
+    if (compact) {
+      return (
+        <div className="mt-2.5 pt-2.5 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-x-3 gap-y-2">
+          {metrics.map((m) => (
+            <div key={m.key} className="min-w-0">
+              <div className="text-[10px] font-medium text-slate-500 truncate">
+                {m.label}
+              </div>
+              <div
+                className={`text-xs font-mono tabular-nums font-semibold truncate ${
+                  m.missing
+                    ? "text-rose-600"
+                    : m.key === "config"
+                    ? "text-sky-700"
+                    : "text-slate-900"
+                }`}
+              >
+                {m.key === "config"
+                  ? profile.aluminum_price_per_kg !== undefined
+                    ? `$${profile.aluminum_price_per_kg.toLocaleString("es-AR", {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}/kg`
+                    : "Sin config"
+                  : m.missing
+                  ? "0 · Falta"
+                  : m.count.toLocaleString("es-AR")}
+              </div>
+            </div>
+          ))}
+        </div>
+      );
+    }
+
     return (
-      <div className="mt-1.5 flex flex-wrap gap-1.5">
-        {metrics.map((m) => (
-          <span
-            key={m.key}
-            className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
-              m.missing
-                ? "bg-rose-50 text-rose-700 border-rose-200"
-                : m.key === "config"
-                ? "bg-sky-50 text-sky-700 border-sky-200"
-                : "bg-slate-100 text-slate-700 border-slate-200"
-            }`}
-          >
-            {m.missing ? `Falta ${m.label} (${m.key === "config" ? "Sin config" : "0"})` : m.text}
-          </span>
-        ))}
+      <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 rounded-xl overflow-hidden bg-white">
+        {metrics.map((m, idx) => {
+          const displayVal =
+            m.key === "config"
+              ? profile.aluminum_price_per_kg !== undefined
+                ? `$${profile.aluminum_price_per_kg.toLocaleString("es-AR", {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}/kg`
+                : "Sin config"
+              : m.count.toLocaleString("es-AR");
+
+          return (
+            <div
+              key={m.key}
+              className={`px-3.5 py-2.5 border-slate-100 ${
+                idx >= 2 ? "border-t" : ""
+              } ${idx >= 4 ? "sm:border-t" : "sm:border-t-0"} ${
+                idx % 2 !== 0 ? "border-l" : ""
+              } ${idx % 4 !== 0 ? "sm:border-l" : "sm:border-l-0"} ${
+                m.missing ? "bg-rose-50/45" : "bg-white"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-slate-500 truncate">
+                  {m.label}
+                </span>
+                <span
+                  className={`text-[10px] font-semibold shrink-0 ${
+                    m.missing
+                      ? "text-rose-600"
+                      : m.key === "config"
+                      ? "text-sky-700"
+                      : "text-emerald-600"
+                  }`}
+                >
+                  {m.missing ? "Falta" : "OK"}
+                </span>
+              </div>
+              <div
+                className={`mt-0.5 text-sm font-mono tabular-nums font-bold truncate ${
+                  m.missing ? "text-rose-700" : "text-slate-900"
+                }`}
+              >
+                {displayVal}
+              </div>
+            </div>
+          );
+        })}
       </div>
     );
   };
@@ -827,9 +897,9 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     );
   }
   return (
-    <div className="max-w-4xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-2">
+    <div className="max-w-6xl mx-auto space-y-6 animate-in fade-in slide-in-from-bottom-2">
       <input type="file" ref={fileInputRef} onChange={handleFileUpload} accept=".json" className="hidden" />
-      <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm">
+      <div className="bg-white p-6 rounded-2xl border border-slate-200">
         <div className="flex items-center justify-between mb-6 border-b border-slate-100 pb-4">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 bg-red-500 rounded-xl flex items-center justify-center text-white shadow-lg">
@@ -968,40 +1038,42 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         className="w-4 h-4 rounded text-sky-600 cursor-pointer"
                       />
                       <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold text-slate-800 flex flex-wrap items-center gap-2">
-                          <span className="truncate">{profile.email}</span>
-                          {profile.role === "super_admin" && (
-                            <span className="text-[9px] bg-red-100 text-red-700 px-1.5 py-0.5 rounded font-black uppercase tracking-widest">
-                              Admin
-                            </span>
-                          )}
-                          <span
-                            className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-widest ${
-                              profile.is_active
-                                ? "bg-emerald-100 text-emerald-700"
-                                : "bg-amber-100 text-amber-700"
-                            }`}
-                          >
-                            {profile.is_active ? "Activo" : "Inactivo"}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-slate-900 truncate">
+                            {profile.email}
                           </span>
-                          {(() => {
-                            const missingCount = getMissingDbCount(profile);
-                            return (
-                              <span
-                                className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-widest ${
-                                  missingCount > 0
-                                    ? "bg-rose-100 text-rose-700"
-                                    : "bg-emerald-100 text-emerald-700"
-                                }`}
-                              >
-                                {missingCount > 0
-                                  ? `Faltan ${missingCount} base(s)`
-                                  : "Bases completas"}
-                              </span>
-                            );
-                          })()}
+                          <div className="flex items-center gap-2 text-xs text-slate-500 whitespace-nowrap shrink-0">
+                            {profile.role === "super_admin" && (
+                              <>
+                                <span className="font-semibold text-rose-600">Admin</span>
+                                <span aria-hidden="true">·</span>
+                              </>
+                            )}
+                            <span
+                              className={`font-semibold ${
+                                profile.is_active ? "text-emerald-600" : "text-amber-600"
+                              }`}
+                            >
+                              {profile.is_active ? "Activo" : "Inactivo"}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            {(() => {
+                              const missingCount = getMissingDbCount(profile);
+                              return (
+                                <span
+                                  className={`font-semibold tabular-nums ${
+                                    missingCount > 0 ? "text-rose-600" : "text-emerald-600"
+                                  }`}
+                                >
+                                  {missingCount > 0
+                                    ? `Faltan ${missingCount} base(s)`
+                                    : "Bases completas"}
+                                </span>
+                              );
+                            })()}
+                          </div>
                         </div>
-                        {renderDatabaseBadges(profile)}
+                        {renderDatabaseMatrix(profile, true)}
                       </div>
                     </label>
                   ))}
@@ -1440,157 +1512,259 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
             </div>
           </div>
         ) : activeTab === "users" ? (
-        <div className="space-y-3">
-          {profiles.length === 0 ? (
-            <div className="text-center py-8 text-slate-500 text-sm">
-              No hay usuarios registrados aún.
+        <div className="space-y-4">
+          {/* Toolbar de búsqueda, filtros y resumen */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {[
+                { id: "all" as const, label: "Todos", count: profiles.length },
+                {
+                  id: "active" as const,
+                  label: "Activos",
+                  count: profiles.filter((p) => p.is_active).length,
+                },
+                {
+                  id: "pending" as const,
+                  label: "En revisión",
+                  count: profiles.filter((p) => !p.is_active).length,
+                },
+                {
+                  id: "incomplete" as const,
+                  label: "Bases incompletas",
+                  count: profiles.filter((p) => getMissingDbCount(p) > 0).length,
+                },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setUserStatusFilter(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                    userStatusFilter === tab.id
+                      ? "bg-white text-slate-900 shadow-xs"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  {tab.label} ({tab.count})
+                </button>
+              ))}
             </div>
-          ) : (
-            profiles.map((profile) => (
-              <div
-                key={profile.id}
-                className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-slate-50 rounded-2xl border border-slate-100 gap-4"
+
+            <div className="flex items-center gap-2">
+              <div className="relative flex-1 sm:w-64">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={userSearchTerm}
+                  onChange={(e) => setUserSearchTerm(e.target.value)}
+                  placeholder="Buscar usuario por email..."
+                  className="w-full pl-8 pr-3 py-2 bg-white border border-slate-200 rounded-lg text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-500"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={fetchProfiles}
+                className="h-9 px-3 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
               >
-                <div className="flex-1">
-                  <div className="font-bold text-sm text-slate-800 flex flex-wrap items-center gap-2">
-                    <span>{profile.email}</span>
-                    {(() => {
-                      const missingCount = getMissingDbCount(profile);
-                      return (
+                <RefreshCw size={13} /> Actualizar
+              </button>
+            </div>
+          </div>
+
+          {(() => {
+            const filteredProfiles = profiles.filter((p) => {
+              const matchesSearch = !userSearchTerm.trim()
+                ? true
+                : p.email.toLowerCase().includes(userSearchTerm.trim().toLowerCase());
+              if (!matchesSearch) return false;
+              if (userStatusFilter === "active") return p.is_active;
+              if (userStatusFilter === "pending") return !p.is_active;
+              if (userStatusFilter === "incomplete") return getMissingDbCount(p) > 0;
+              return true;
+            });
+
+            if (filteredProfiles.length === 0) {
+              return (
+                <div className="text-center py-12 text-slate-500 text-sm border border-dashed border-slate-200 rounded-2xl">
+                  {profiles.length === 0
+                    ? "No hay usuarios registrados aún."
+                    : "No se encontraron usuarios con ese filtro."}
+                </div>
+              );
+            }
+
+            return filteredProfiles.map((profile) => {
+              const missingCount = getMissingDbCount(profile);
+              const isAdmin = profile.role === "super_admin";
+
+              return (
+                <div
+                  key={profile.id}
+                  className="bg-white rounded-2xl border border-slate-200 overflow-hidden"
+                >
+                  {/* Fila superior: Identidad + metadata limpia + acciones en una sola barra */}
+                  <div className="px-5 py-3.5 bg-slate-50/70 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 truncate">
+                        {profile.email}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
                         <span
-                          className={`text-[9px] px-1.5 py-0.5 rounded font-black uppercase tracking-widest ${
-                            missingCount > 0
-                              ? "bg-rose-100 text-rose-700"
-                              : "bg-emerald-100 text-emerald-700"
+                          className={`font-semibold ${
+                            profile.is_active ? "text-emerald-600" : "text-amber-600"
+                          }`}
+                        >
+                          {profile.is_active ? "Activo" : "En revisión"}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          Rol:{" "}
+                          <strong className="font-semibold text-slate-700">
+                            {isAdmin ? "Super Admin" : "Usuario"}
+                          </strong>
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="tabular-nums">
+                          <strong className="font-semibold text-slate-700">
+                            {profile.quotes_count || 0}
+                          </strong>{" "}
+                          obras
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            missingCount > 0 ? "text-rose-600" : "text-emerald-600"
                           }`}
                         >
                           {missingCount > 0
                             ? `Faltan ${missingCount} base(s)`
                             : "Bases completas"}
                         </span>
-                      );
-                    })()}
-                  </div>
-                  <div className="text-xs text-slate-500 mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
-                    <div className="flex items-center gap-2">
-                      <span>Estado:</span>
-                      <span
-                        className={
-                          profile.is_active
-                            ? "text-emerald-500 font-bold"
-                            : "text-amber-500 font-bold"
-                        }
-                      >
-                        {profile.is_active ? "Activo" : "En revisión"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span>Rol:</span>
-                      <span className="text-sky-500 font-bold uppercase">
-                        {profile.role}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 text-slate-400 bg-slate-100 px-2 py-0.5 rounded-full">
-                      <span className="font-bold text-slate-600">{profile.quotes_count || 0}</span> obras
-                    </div>
-                  </div>
-                  {renderDatabaseBadges(profile)}
-                  {profile.role !== "super_admin" && (
-                    <div className="mt-3 flex flex-wrap items-center gap-3 bg-white p-2 rounded-xl border border-slate-200 ">
-                      <div className="flex items-center gap-1.5 text-xs text-slate-600 font-medium">
-                        <MonitorSmartphone size={14} />
-                        <span>Límite disp:</span>
                       </div>
-                      <input
-                        type="number"
-                        min="1"
-                        value={profile.limite_dispositivos || 2}
-                        onChange={(e) =>
-                          updateMaxDevices(
-                            profile.id,
-                            parseInt(e.target.value) || 2,
-                          )
-                        }
-                        className="w-16 p-1 text-xs font-bold text-center border border-slate-200 rounded-lg bg-slate-50 focus:outline-none focus:ring-2 focus:ring-sky-500"
-                      />
-                      <span className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">
-                        ({profile.registered_count || 0} en uso)
-                      </span>
-                      <button
-                        onClick={() => resetDevices(profile.id)}
-                        disabled={toggling === profile.id}
-                        className="ml-auto text-[10px] flex items-center gap-1 text-red-500 hover:text-red-600 hover:bg-red-50 px-2 py-1 rounded-lg transition-colors font-bold uppercase tracking-widest"
-                      >
-                        <RefreshCw size={10} /> Resetear
-                      </button>
                     </div>
-                  )}
-                </div>
-                <div className="flex flex-col gap-2 shrink-0">
-                  <button
-                    onClick={() => toggleStatus(profile.id, profile.is_active)}
-                    disabled={
-                      toggling === profile.id || profile.role === "super_admin"
-                    }
-                    className={`flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-colors ${profile.role === "super_admin" ? "bg-slate-200 text-slate-400 cursor-not-allowed " : profile.is_active ? "bg-amber-50 text-amber-600 hover:bg-amber-100 " : "bg-emerald-50 text-emerald-600 hover:bg-emerald-100 "}`}
-                  >
-                    {toggling === profile.id ? (
-                      <Loader2 size={14} className="animate-spin" />
-                    ) : profile.is_active ? (
-                      <>
-                        <UserX size={14} /> Desactivar
-                      </>
-                    ) : (
-                      <>
-                        <UserCheck size={14} /> Activar
-                      </>
-                    )}
-                  </button>
-                  <button
-                    onClick={() => toggleWebQuoter(profile.id, Boolean(profile.web_quoter_enabled))}
-                    disabled={toggling === profile.id}
-                    className={`flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all ${
-                      profile.web_quoter_enabled
-                        ? "bg-emerald-600 text-white shadow-sm hover:bg-emerald-700"
-                        : "bg-slate-200 text-slate-600 hover:bg-slate-300"
-                    }`}
-                  >
-                    <Globe size={13} />
-                    Cotizador Web: {profile.web_quoter_enabled ? "Activo" : "Inactivo"}
-                  </button>
 
-                  {profile.role !== "super_admin" && (
-                    <div className="flex gap-2">
-                        <button
-                          onClick={() => setPasswordResetUserId(profile.id)}
-                          disabled={toggling === profile.id}
-                          className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-colors bg-purple-100 text-purple-700 hover:bg-purple-200 "
-                        >
-                          <Key size={14} /> Contraseña
-                        </button>
-                        <button
-                          onClick={() => {
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        onClick={() => toggleStatus(profile.id, profile.is_active)}
+                        disabled={toggling === profile.id || isAdmin}
+                        className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
+                          isAdmin
+                            ? "bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed"
+                            : profile.is_active
+                            ? "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+                            : "bg-emerald-600 text-white border-emerald-600 hover:bg-emerald-700"
+                        }`}
+                      >
+                        {toggling === profile.id ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : profile.is_active ? (
+                          <>
+                            <UserX size={14} /> Desactivar
+                          </>
+                        ) : (
+                          <>
+                            <UserCheck size={14} /> Activar
+                          </>
+                        )}
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          toggleWebQuoter(profile.id, Boolean(profile.web_quoter_enabled))
+                        }
+                        disabled={toggling === profile.id}
+                        className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
+                          profile.web_quoter_enabled
+                            ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Globe size={14} />
+                        Cotizador Web: {profile.web_quoter_enabled ? "Activo" : "Inactivo"}
+                      </button>
+
+                      {!isAdmin && (
+                        <>
+                          <button
+                            onClick={() => setPasswordResetUserId(profile.id)}
+                            disabled={toggling === profile.id}
+                            className="h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors bg-white text-slate-700 border border-slate-200 hover:bg-slate-50"
+                          >
+                            <Key size={14} className="text-purple-600" /> Contraseña
+                          </button>
+
+                          <button
+                            onClick={() => {
                               setTargetUserId(profile.id);
                               fileInputRef.current?.click();
-                          }}
-                          disabled={toggling === profile.id}
-                          className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-colors bg-sky-100 text-sky-700 hover:bg-sky-200 "
-                        >
-                          <Upload size={14} /> Cargar JSON
-                        </button>
-                        <button
-                          onClick={() => deleteUser(profile.id, profile.email)}
-                          disabled={toggling === profile.id}
-                          className="flex items-center justify-center gap-2 px-4 py-2 rounded-xl text-xs font-black uppercase tracking-widest transition-colors bg-red-100 text-red-700 hover:bg-red-200 "
-                        >
-                          <UserX size={14} /> Destruir Cuenta Base
-                        </button>
+                            }}
+                            disabled={toggling === profile.id}
+                            className="h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors bg-sky-50 text-sky-700 border border-sky-200 hover:bg-sky-100"
+                          >
+                            <Upload size={14} /> Cargar JSON
+                          </button>
+
+                          <button
+                            onClick={() => deleteUser(profile.id, profile.email)}
+                            disabled={toggling === profile.id}
+                            className="h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors bg-white text-rose-600 border border-rose-200 hover:bg-rose-50"
+                          >
+                            <Trash2 size={14} /> Eliminar cuenta
+                          </button>
+                        </>
+                      )}
                     </div>
-                  )}
+                  </div>
+
+                  {/* Cuerpo: Matriz ordenada 4x2 de bases de datos + columna de dispositivos */}
+                  <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+                    <div className={isAdmin ? "lg:col-span-12" : "lg:col-span-9"}>
+                      {renderDatabaseMatrix(profile, false)}
+                    </div>
+
+                    {!isAdmin && (
+                      <div className="lg:col-span-3 flex flex-col justify-between bg-slate-50/70 border border-slate-200 rounded-xl p-3.5 gap-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                            <MonitorSmartphone size={14} className="text-slate-500" />
+                            Dispositivos
+                          </span>
+                          <span className="text-xs font-mono tabular-nums font-semibold text-slate-600">
+                            {profile.registered_count || 0} / {profile.limite_dispositivos || 2} en uso
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80">
+                          <label className="flex items-center gap-2 text-xs text-slate-600 font-medium">
+                            <span>Límite:</span>
+                            <input
+                              type="number"
+                              min="1"
+                              value={profile.limite_dispositivos || 2}
+                              onChange={(e) =>
+                                updateMaxDevices(
+                                  profile.id,
+                                  parseInt(e.target.value) || 2,
+                                )
+                              }
+                              className="w-14 px-2 py-1 text-xs font-mono tabular-nums font-bold text-center border border-slate-200 rounded-md bg-white focus:outline-none focus:ring-2 focus:ring-sky-500"
+                            />
+                          </label>
+
+                          <button
+                            onClick={() => resetDevices(profile.id)}
+                            disabled={toggling === profile.id}
+                            className="px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-md transition-colors flex items-center gap-1 whitespace-nowrap"
+                          >
+                            <RefreshCw size={12} /> Resetear
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))
-          )}
+              );
+            });
+          })()}
         </div>
         ) : activeTab === "logs" ? (
           <div className="space-y-4">

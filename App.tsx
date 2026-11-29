@@ -801,51 +801,96 @@ const App: React.FC = () => {
   useEffect(() => {
     // Si no hay datos, sesión o no está migrado no tocamos nada del auto-save a nivel nube-masivo.
     if (!isDataLoaded || !session?.user?.id) return;
-    setIsSaving(true); // Guardado local de TODO (Como seguro de vida instantáneo en el navegador)
-    const cleanQuotes = quotes.map((q) => ({
-      ...q,
-      items: q.items.map((i) => ({
+    setIsSaving(true);
+
+    const stripItemPreview = (items: QuoteItem[], maxLen: number) =>
+      items.map((i) => ({
         ...i,
-        previewImage: i.previewImage && i.previewImage.length > 50000 
-          ? undefined 
-          : i.previewImage,
-      })),
-    }));
+        previewImage:
+          i.previewImage && i.previewImage.length > maxLen
+            ? undefined
+            : i.previewImage,
+      }));
 
-    const cleanCurrentWorkItems = currentWorkItems.map((i) => ({
-      ...i,
-      previewImage: i.previewImage && i.previewImage.length > 50000 
-        ? undefined 
-        : i.previewImage,
-    }));
-
-    const data = {
+    const buildLocalPayload = (maxPreviewLen: number, stripHeavyMedia: boolean) => ({
       aluminum,
       glasses,
       blindPanels,
       accessories,
       dvhInputs,
       treatments,
-      recipes,
-      config,
-      quotes: cleanQuotes,
+      recipes: stripHeavyMedia
+        ? recipes.map((r) => ({
+            ...r,
+            image: r.image && r.image.length > 4000 ? undefined : r.image,
+          }))
+        : recipes,
+      config: stripHeavyMedia && config.companyLogo && config.companyLogo.length > 4000
+        ? { ...config, companyLogo: undefined }
+        : config,
+      quotes: (stripHeavyMedia ? quotes.slice(0, 30) : quotes).map((q) => ({
+        ...q,
+        items: stripItemPreview(q.items, maxPreviewLen),
+      })),
       customVisualTypes,
-      currentWorkItems: cleanCurrentWorkItems,
+      currentWorkItems: stripItemPreview(currentWorkItems, maxPreviewLen),
+    });
+
+    const saveToLocalStorageSafely = () => {
+      const storageKey = "maicol_engine_data_data_v2";
+      const attempts: Array<() => any> = [
+        () => buildLocalPayload(20000, false),
+        () => buildLocalPayload(0, true),
+        () => ({
+          config:
+            config.companyLogo && config.companyLogo.length > 4000
+              ? { ...config, companyLogo: undefined }
+              : config,
+          currentWorkItems: stripItemPreview(currentWorkItems, 0),
+          customVisualTypes,
+        }),
+      ];
+
+      for (const makePayload of attempts) {
+        try {
+          const serialized = JSON.stringify(makePayload());
+          localStorage.setItem(storageKey, serialized);
+          return;
+        } catch (storageErr: any) {
+          const isQuota =
+            storageErr?.name === "QuotaExceededError" ||
+            storageErr?.code === 22 ||
+            String(storageErr?.message || "").toLowerCase().includes("quota");
+          if (!isQuota) {
+            console.warn("Aviso al guardar respaldo local:", storageErr?.message || storageErr);
+            return;
+          }
+        }
+      }
+
+      // Si ni el respaldo mínimo cabe en localStorage, liberamos esa clave vieja para no bloquear futuras escrituras
+      try {
+        localStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
     };
+
     const timer = setTimeout(async () => {
       try {
-        const storageKey = "maicol_engine_data_data_v2";
-        const stringified = JSON.stringify(data);
-        localStorage.setItem(storageKey, stringified); // Guardar configuración en la nube
+        saveToLocalStorageSafely();
         if (isSupabaseConfigured && session?.user?.id) {
-          await supabase
+          const { error: confErr } = await supabase
             .from("configuracion_usuario")
             .upsert([{ user_id: session.user.id, config_data: config }], {
               onConflict: "user_id",
             });
+          if (confErr) {
+            console.warn("Aviso al guardar configuración en la nube:", confErr.message);
+          }
         }
       } catch (e: any) {
-        console.error("Error en auto-guardado ligero:", e?.message || e);
+        console.warn("Aviso en auto-guardado:", e?.message || e);
       } finally {
         setIsSaving(false);
       }
