@@ -27,6 +27,7 @@ import {
   isMosquiteroTransomRole,
   getBaseRecipeMosquiteroSpec,
   evaluateAssembledMosquiteroProfileCut,
+  formatCompositeName,
 } from "../services/calculator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 interface Props {
@@ -863,10 +864,15 @@ const ObrasModule: React.FC<Props> = ({
             const moduleNames = item.composition.modules
               .map((m) => recipes.find((r) => r.id === m.recipeId)?.name)
               .filter(Boolean);
-            const compositeName =
-              moduleNames.length > 1
-                ? `${moduleNames.join(" + ")}`
-                : moduleNames[0] || "Producto Desconocido";
+            const isFrenteIntegral =
+              recipes.find((r) => r.id === item.composition.modules?.[0]?.recipeId)?.line?.toLowerCase() ===
+              "frente integral";
+            const compositeName = formatCompositeName(
+              moduleNames,
+              isFrenteIntegral,
+              "Producto Desconocido",
+              false,
+            );
             return (
               <div
                 key={item.id}

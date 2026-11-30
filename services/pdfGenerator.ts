@@ -21,6 +21,7 @@ import {
   getBaseRecipeMosquiteroSpec,
   evaluateAssembledMosquiteroProfileCut,
   getAssembledMosquiteroMeshDimensions,
+  formatCompositeName,
 } from "./calculator";
 
 const getModuleDimsInItem = (
@@ -3071,10 +3072,7 @@ export const generateClientDetailedPDF = (
     const moduleNames = moduleRecipes.map((r) => r?.name);
     const recipeLine = moduleRecipes[0]?.line || "No especificada";
     const isFrenteIntegral = recipeLine.toLowerCase() === "frente integral";
-    const compositeName =
-      moduleNames.length > 1
-        ? (isFrenteIntegral ? `CONJUNTO: FRENTE INTEGRAL` : `CONJUNTO: ${moduleNames.join(" + ")}`)
-        : moduleNames[0] || "Abertura";
+    const compositeName = formatCompositeName(moduleNames, isFrenteIntegral, "Abertura");
 
     const getModuleInfillDetail = (
       mod: MeasurementModule,
@@ -3280,12 +3278,38 @@ export const generateClientDetailedPDF = (
     const itemCode = item.itemCode || `POS#${idx + 1}`;
     let modulesListStr = "";
     if (isSet) {
-      const parts = item.composition.modules.map((m, mIdx) => {
-        const r = recipes.find((x) => x.id === m.recipeId);
-        const subCode = getModuleLabel(itemCode, true, mIdx);
-        return `   - ${subCode}: ${r?.name || "Módulo"}`;
-      });
-      modulesListStr = `\nComposición:\n${parts.join("\n")}`;
+      const uniqueRecipeNames = new Set(
+        item.composition.modules.map(
+          (m) => (recipes.find((x) => x.id === m.recipeId)?.name || "Módulo").trim(),
+        ),
+      );
+      if (uniqueRecipeNames.size > 1) {
+        const groupedParts: string[] = [];
+        let runStartIdx = 0;
+        while (runStartIdx < item.composition.modules.length) {
+          const currentName =
+            recipes.find((x) => x.id === item.composition.modules[runStartIdx].recipeId)?.name ||
+            "Módulo";
+          let runEndIdx = runStartIdx;
+          while (
+            runEndIdx + 1 < item.composition.modules.length &&
+            (recipes.find((x) => x.id === item.composition.modules[runEndIdx + 1].recipeId)?.name ||
+              "Módulo") === currentName
+          ) {
+            runEndIdx++;
+          }
+          const firstCode = getModuleLabel(itemCode, true, runStartIdx);
+          if (runEndIdx === runStartIdx) {
+            groupedParts.push(`   - ${firstCode}: ${currentName}`);
+          } else {
+            const lastCode = getModuleLabel(itemCode, true, runEndIdx);
+            const runCount = runEndIdx - runStartIdx + 1;
+            groupedParts.push(`   - ${firstCode}–${lastCode} (${runCount} módulos): ${currentName}`);
+          }
+          runStartIdx = runEndIdx + 1;
+        }
+        modulesListStr = `\nComposición:\n${groupedParts.join("\n")}`;
+      }
     }
     let desc = `${itemCode}: ${compositeName}\nLínea: ${recipeLine}\nAcabado: ${treatment?.name || "-"}\nLlenado: ${glassDetailStr}${topAccessories}${modulesListStr}`;
     if (item.extras?.mosquitero) desc += `\nAdicional: CON MOSQUITERO`;
@@ -3589,10 +3613,7 @@ export const generateAssemblyOrderPDF = (
     const moduleNames = moduleRecipes.map((r) => r?.name);
     const recipeLine = moduleRecipes[0]?.line || "-";
     const isFrenteIntegral = recipeLine.toLowerCase() === "frente integral";
-    const compositeName =
-      moduleNames.length > 1
-        ? (isFrenteIntegral ? `CONJUNTO: FRENTE INTEGRAL` : `CONJUNTO: ${moduleNames.join(" + ")}`)
-        : moduleNames[0] || "Abertura";
+    const compositeName = formatCompositeName(moduleNames, isFrenteIntegral, "Abertura");
     const isSet = item.composition.modules.length > 1;
     const cProfile = item.couplingProfileId
       ? aluminum.find((p) => p.id === item.couplingProfileId)
@@ -4655,10 +4676,7 @@ export const generateCostsPDF = (
     const moduleNames = item.composition.modules
       .map((m) => recipes.find((r) => r.id === m.recipeId)?.name)
       .filter(Boolean);
-    const compositeName =
-      moduleNames.length > 1
-        ? (isFrenteIntegral ? `CONJUNTO: FRENTE INTEGRAL` : `CONJUNTO: ${moduleNames.join(" + ")}`)
-        : moduleNames[0] || "-";
+    const compositeName = formatCompositeName(moduleNames, isFrenteIntegral, "-");
     return [
       item.itemCode || `POS#${idx + 1}`,
       compositeName,

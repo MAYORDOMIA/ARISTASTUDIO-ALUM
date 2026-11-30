@@ -1818,3 +1818,42 @@ export const calculateItemPrice = (
     mamparaExtraCost,
   };
 };
+
+export const formatCompositeName = (
+  moduleNames: (string | undefined | null)[],
+  isFrenteIntegral = false,
+  fallback = "Abertura",
+  includeConjuntoPrefix = true,
+): string => {
+  const validNames = moduleNames
+    .map((n) => (n || "").trim())
+    .filter(Boolean);
+
+  if (validNames.length === 0) return fallback;
+  if (validNames.length === 1) return validNames[0];
+
+  if (isFrenteIntegral) {
+    return includeConjuntoPrefix
+      ? `CONJUNTO (${validNames.length} MÓDULOS): FRENTE INTEGRAL`
+      : `FRENTE INTEGRAL (${validNames.length} MÓDULOS)`;
+  }
+
+  const counts = new Map<string, number>();
+  validNames.forEach((name) => {
+    counts.set(name, (counts.get(name) || 0) + 1);
+  });
+
+  if (counts.size === 1) {
+    const [onlyName, total] = Array.from(counts.entries())[0];
+    return includeConjuntoPrefix
+      ? `CONJUNTO (${total} MÓDULOS): ${onlyName}`
+      : `${onlyName} (${total} MÓDULOS)`;
+  }
+
+  const grouped = Array.from(counts.entries())
+    .map(([name, count]) => (count > 1 ? `${count}x ${name}` : name))
+    .join(" + ");
+
+  return includeConjuntoPrefix ? `CONJUNTO: ${grouped}` : grouped;
+};
+

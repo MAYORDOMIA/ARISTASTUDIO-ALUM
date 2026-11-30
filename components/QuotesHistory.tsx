@@ -36,7 +36,7 @@ import {
   generateGlassOptimizationPDF,
   generateCostsPDF,
 } from "../services/pdfGenerator";
-import { calculateCompositePrice } from "../services/calculator";
+import { calculateCompositePrice, formatCompositeName } from "../services/calculator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 interface Props {
   quotes: Quote[];
@@ -424,10 +424,7 @@ const QuotesHistory: React.FC<Props> = ({
                   const moduleNames = item.composition.modules
                     .map((m) => recipes.find((r) => r.id === m.recipeId)?.name)
                     .filter(Boolean);
-                  const compositeName =
-                    moduleNames.length > 1
-                      ? (isFrenteIntegral ? `CONJUNTO: FRENTE INTEGRAL` : `CONJUNTO: ${moduleNames.join(" + ")}`)
-                      : moduleNames[0] || "Producto";
+                  const compositeName = formatCompositeName(moduleNames, isFrenteIntegral, "Producto");
                   return (
                     <div
                       key={item.id}
