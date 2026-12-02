@@ -3598,15 +3598,14 @@ export const generateAssemblyOrderPDF = (
   quote.items.forEach((item, idx) => {
     const { isManualDim, colRatios, rowRatios, couplingDeduction } =
       item.composition;
+    const validModules = item.composition.modules.filter(
+      (m) => m && typeof m.x === "number" && typeof m.y === "number",
+    );
+    if (validModules.length === 0) return;
     if (currentY > 220) {
       doc.addPage();
       currentY = 20;
     }
-    doc.setFillColor(241, 245, 249);
-    doc.rect(10, currentY, pageWidth - 20, 10, "F");
-    doc.setTextColor(30, 41, 59);
-    doc.setFontSize(10);
-    doc.setFont("helvetica", "bold");
     const moduleRecipes = item.composition.modules
       .map((m) => recipes.find((r) => r.id === m.recipeId))
       .filter(Boolean);
@@ -3619,20 +3618,29 @@ export const generateAssemblyOrderPDF = (
       ? aluminum.find((p) => p.id === item.couplingProfileId)
       : null;
     const realDeduction = Number(cProfile?.thickness ?? couplingDeduction ?? 0);
-    const validModules = item.composition.modules.filter(
-      (m) => m && typeof m.x === "number" && typeof m.y === "number",
-    );
-    if (validModules.length === 0) return;
     const minX = Math.min(...validModules.map((m) => m.x));
     const minY = Math.min(...validModules.map((m) => m.y));
     const maxX = Math.max(...validModules.map((m) => m.x));
     const maxY = Math.max(...validModules.map((m) => m.y));
-    doc.text(
-      `${item.itemCode || `POS#${idx + 1}`} - ${compositeName} (Línea: ${recipeLine}) - CANT: ${item.quantity}`,
-      15,
-      currentY + 6.5,
-    );
-    currentY += 15;
+    const singleMod = validModules.length === 1 ? validModules[0] : null;
+    const hasTrapHeights =
+      singleMod &&
+      singleMod.leftHeight &&
+      singleMod.rightHeight &&
+      singleMod.leftHeight !== singleMod.rightHeight;
+    const dimText = hasTrapHeights
+      ? `${item.width} x ${singleMod!.leftHeight}/${singleMod!.rightHeight} mm`
+      : `${item.width} x ${item.height} mm`;
+    const headerText = `${item.itemCode || `POS#${idx + 1}`} - ${compositeName} - ${dimText} (Línea: ${recipeLine}) - CANT: ${item.quantity}`;
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    const headerLines = doc.splitTextToSize(headerText, pageWidth - 30);
+    const bannerH = Math.max(10, headerLines.length * 4.8 + 5);
+    doc.setFillColor(241, 245, 249);
+    doc.rect(10, currentY, pageWidth - 20, bannerH, "F");
+    doc.setTextColor(30, 41, 59);
+    doc.text(headerLines, 15, currentY + 6.5);
+    currentY += bannerH + 5;
     const startYForThisItem = currentY;
     let imageBottom = startYForThisItem;
     if (item.previewImage) {
