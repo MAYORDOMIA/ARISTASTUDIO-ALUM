@@ -1460,7 +1460,9 @@ const App: React.FC = () => {
               recipes={recipes}
               setRecipes={setRecipes}
               aluminum={aluminum}
+              setAluminum={setAluminum}
               accessories={accessories}
+              setAccessories={setAccessories}
               customVisualTypes={customVisualTypes}
               setCustomVisualTypes={setCustomVisualTypes}
               glasses={glasses}

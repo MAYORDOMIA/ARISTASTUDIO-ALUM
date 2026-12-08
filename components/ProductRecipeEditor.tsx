@@ -31,6 +31,7 @@ import {
   ArrowRight,
   ShieldCheck,
   HelpCircle,
+  ClipboardPaste,
 } from "lucide-react";
 import {
   ProductRecipe,
@@ -49,6 +50,7 @@ import {
 } from "../types";
 import { generateRecipeTechnicalPDF } from "../services/pdfGenerator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
+import ProductionReportImporterModal from "./ProductionReportImporterModal";
 import React, { useState, useMemo, useRef, useEffect } from "react";
 
 export const RecipeIllustrationPreview: React.FC<{ visualType: string }> = ({ visualType }) => {
@@ -403,7 +405,9 @@ interface Props {
     updater: ProductRecipe[] | ((prev: ProductRecipe[]) => ProductRecipe[]),
   ) => void;
   aluminum: AluminumProfile[];
+  setAluminum?: React.Dispatch<React.SetStateAction<AluminumProfile[]>>;
   accessories: Accessory[];
+  setAccessories?: React.Dispatch<React.SetStateAction<Accessory[]>>;
   customVisualTypes: CustomVisualType[];
   setCustomVisualTypes: (data: CustomVisualType[]) => void;
   glasses: Glass[];
@@ -755,7 +759,10 @@ const ProductRecipeEditor: React.FC<Props> = ({
   recipes,
   setRecipes,
   aluminum,
+  setAluminum,
   accessories,
+  setAccessories,
+  customVisualTypes,
   config,
   userId,
 }) => {
@@ -764,9 +771,102 @@ const ProductRecipeEditor: React.FC<Props> = ({
   const [recipeTypeFilter, setRecipeTypeFilter] = useState<"all" | "standard" | "complementary">("all");
   const [isNewRecipeModalOpen, setIsNewRecipeModalOpen] = useState(false);
   const [isActivationModalOpen, setIsActivationModalOpen] = useState(false);
+  const [isReportImporterOpen, setIsReportImporterOpen] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
+
+  const handleCreateMissingMaterials = async (
+    missingProfiles: Array<{
+      code: string;
+      detail: string;
+      weightPerMeter: number;
+      thickness: number;
+    }>,
+    missingAccessories: Array<{
+      code: string;
+      detail: string;
+    }>,
+  ) => {
+    const now = Date.now();
+    const createdProfiles: AluminumProfile[] = missingProfiles.map((mp, idx) => ({
+      id: `alu-imp-${now}-${idx}`,
+      code: mp.code,
+      detail: mp.detail,
+      weightPerMeter: mp.weightPerMeter,
+      barLength: 6000,
+      treatmentCost: 0,
+      thickness: mp.thickness,
+    }));
+
+    const createdAccessories: Accessory[] = missingAccessories.map((ma, idx) => ({
+      id: `acc-imp-${now}-${idx}`,
+      code: ma.code,
+      detail: ma.detail,
+      unitPrice: 0,
+    }));
+
+    if (createdProfiles.length > 0 && setAluminum) {
+      setAluminum((prev) => [...prev, ...createdProfiles]);
+      if (isSupabaseConfigured && userId) {
+        const rows = createdProfiles.map((p) => ({
+          user_id: userId,
+          master_ref: p.id,
+          code: p.code,
+          detail: p.detail,
+          weight_per_meter: p.weightPerMeter,
+          bar_length: p.barLength,
+          treatment_cost: p.treatmentCost,
+          thickness: p.thickness,
+        }));
+        const { error } = await supabase
+          .from("materiales_perfiles_usuario")
+          .upsert(rows, { onConflict: "user_id,master_ref" });
+        if (error) console.warn("Aviso al guardar perfiles creados:", error.message);
+      }
+    }
+
+    if (createdAccessories.length > 0 && setAccessories) {
+      setAccessories((prev) => [...prev, ...createdAccessories]);
+      if (isSupabaseConfigured && userId) {
+        const rows = createdAccessories.map((a) => ({
+          user_id: userId,
+          master_ref: a.id,
+          code: a.code,
+          detail: a.detail,
+          unit_price: a.unitPrice,
+        }));
+        const { error } = await supabase
+          .from("materiales_accesorios_usuario")
+          .upsert(rows, { onConflict: "user_id,master_ref" });
+        if (error) console.warn("Aviso al guardar accesorios creados:", error.message);
+      }
+    }
+
+    return { createdProfiles, createdAccessories };
+  };
+
+  const handleImportRecipeFromReport = async (newRecipe: ProductRecipe) => {
+    setRecipes((prev) => [...prev, newRecipe]);
+    setEditingId(newRecipe.id);
+    if (isSupabaseConfigured && userId) {
+      try {
+        await supabase.from("recetas_usuario").upsert(
+          [
+            {
+              user_id: userId,
+              master_ref: newRecipe.id,
+              name: newRecipe.name || "Sin nombre",
+              data: newRecipe,
+            },
+          ],
+          { onConflict: "user_id,master_ref" },
+        );
+      } catch (err: any) {
+        console.warn("Aviso al sincronizar receta importada:", err?.message || err);
+      }
+    }
+  };
 
   const createRecipe = (isComp: boolean) => {
     const defaultCat = COMPLEMENTARY_CATEGORIES[0];
@@ -1362,6 +1462,12 @@ const ProductRecipeEditor: React.FC<Props> = ({
             className="w-full bg-slate-900 text-white font-black py-4 rounded-xl text-[9px] uppercase tracking-widest hover:bg-sky-500 transition-all mt-2 flex items-center justify-center gap-2"
           >
             <Plus size={14} /> Nueva Ingeniería
+          </button>
+          <button
+            onClick={() => setIsReportImporterOpen(true)}
+            className="w-full bg-sky-50 text-sky-700 font-black py-3 rounded-xl text-[8px] uppercase tracking-widest hover:bg-sky-100 border border-sky-200 transition-all mt-2 flex items-center justify-center gap-2"
+          >
+            <ClipboardPaste size={14} /> Pegar Parte de Producción
           </button>
           <button
             onClick={handleDeleteAllRecipes}
@@ -2620,6 +2726,18 @@ const ProductRecipeEditor: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      <ProductionReportImporterModal
+        isOpen={isReportImporterOpen}
+        onClose={() => setIsReportImporterOpen(false)}
+        aluminum={aluminum}
+        accessories={accessories}
+        visualTypes={[...DEFAULT_VISUAL_TYPES, ...(customVisualTypes || [])]}
+        onImportRecipe={handleImportRecipeFromReport}
+        onCreateMissingMaterials={
+          setAluminum && setAccessories ? handleCreateMissingMaterials : undefined
+        }
+      />
     </div>
   );
 };
