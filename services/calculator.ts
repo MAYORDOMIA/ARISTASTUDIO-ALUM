@@ -488,7 +488,7 @@ export const calculateCompositePrice = (
           recipe,
           modW,
           modH,
-          mod.leafAlternative,
+          mod.leafAlternative || (mod.isDVH ? "B" : "A"),
           mod.cols || 1,
           mod.rows || 1,
         );
@@ -526,7 +526,7 @@ export const calculateCompositePrice = (
           undefined,
           undefined,
           undefined,
-          mod.leafAlternative,
+          mod.leafAlternative || (mod.isDVH ? "B" : "A"),
           undefined,
           undefined,
           undefined,
@@ -1018,8 +1018,9 @@ export const calculateItemPrice = (
     
     if (!p) return true;
 
-    // Filtro por alternativa
-    if (rp.alternative && rp.alternative !== (leafAlternative || "A"))
+    // Filtro por alternativa (A = Vidrio Simple, B = DVH)
+    const effectiveAlternative = leafAlternative || (isDVH ? "B" : "A");
+    if (rp.alternative && rp.alternative !== effectiveAlternative)
       return false;
 
     // Filtro estricto de Tapajuntas: Siempre se excluyen de la receta base

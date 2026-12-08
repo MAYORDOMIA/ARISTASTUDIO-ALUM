@@ -387,6 +387,7 @@ export const PublicWebQuoter: React.FC<Props> = ({
             y: 0,
             recipeId: recipe.id,
             isDVH: infill === "dvh",
+            leafAlternative: infill === "dvh" ? "B" : "A",
             glassOuterId:
               infill === "dvh"
                 ? glassOuterId || glasses[0]?.id || ""
@@ -617,6 +618,7 @@ export const PublicWebQuoter: React.FC<Props> = ({
             y: 0,
             recipeId: customizingRecipe.id,
             isDVH: infillType === "dvh",
+            leafAlternative: infillType === "dvh" ? "B" : "A",
             glassOuterId:
               infillType === "dvh"
                 ? selectedGlassOuterId || glasses[0]?.id || ""

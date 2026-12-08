@@ -543,7 +543,7 @@ export const generateBarOptimizationPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A"))
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const rLower = (rp.role || "").toLowerCase();
         const fUpper = (rp.formula || "").toUpperCase();
@@ -574,7 +574,7 @@ export const generateBarOptimizationPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A")) return;
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
 
         let pDef = aluminum.find((a) => a.id === rp.profileId);
         
@@ -938,12 +938,12 @@ export const generateBarOptimizationPDF = (
             recipe,
             modW,
             modH,
-            mod.leafAlternative,
+            mod.leafAlternative || (mod.isDVH ? "B" : "A"),
             mod.cols || 1,
             mod.rows || 1,
           );
           (mosqRecipe.profiles || []).forEach(rp => {
-            if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A")) return;
+            if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
             if (isMosquiteroTransomRole(rp.role)) return;
             const pDef = aluminum.find(a => a.id === rp.profileId);
             if (!pDef) return;
@@ -1794,7 +1794,7 @@ export const generateMaterialsOrderPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A"))
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const rLower = (rp.role || "").toLowerCase();
         const fUpper = (rp.formula || "").toUpperCase();
@@ -1825,7 +1825,7 @@ export const generateMaterialsOrderPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A"))
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const role = rp.role?.toLowerCase() || "";
         let p = aluminum.find((a) => a.id === rp.profileId);
@@ -2213,12 +2213,12 @@ export const generateMaterialsOrderPDF = (
             recipe,
             modW,
             modH,
-            mod.leafAlternative,
+            mod.leafAlternative || (mod.isDVH ? "B" : "A"),
             mod.cols || 1,
             mod.rows || 1,
           );
           (mosqRecipe.profiles || []).forEach(rp => {
-            if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A")) return;
+            if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
             if (isMosquiteroTransomRole(rp.role)) return;
             const mp = aluminum.find(a => a.id === rp.profileId);
             if (!mp) return;
@@ -2759,7 +2759,7 @@ export const generateMaterialsOrderPDF = (
             baseRecipe,
             modW,
             modH,
-            mod.leafAlternative,
+            mod.leafAlternative || (mod.isDVH ? "B" : "A"),
             mod.cols || 1,
             mod.rows || 1,
           );
@@ -2947,7 +2947,7 @@ export const generateMaterialsOrderPDF = (
              baseRecipe,
              modW,
              modH,
-             mod.leafAlternative,
+             mod.leafAlternative || (mod.isDVH ? "B" : "A"),
              mod.cols || 1,
              mod.rows || 1,
            );
@@ -3760,7 +3760,7 @@ export const generateAssemblyOrderPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A"))
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const rLower = (rp.role || "").toLowerCase();
         const fUpper = (rp.formula || "").toUpperCase();
@@ -3792,7 +3792,7 @@ export const generateAssemblyOrderPDF = (
         if (r.includes("trave")) return rp.profileId === activeTransomId;
         return true;
       }).forEach((rp) => {
-        if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A"))
+        if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const role = rp.role?.toLowerCase() || "";
         if (role === "travesaño") return;
@@ -4475,13 +4475,13 @@ export const generateAssemblyOrderPDF = (
             baseRecipe,
             modW,
             modH,
-            mod.leafAlternative,
+            mod.leafAlternative || (mod.isDVH ? "B" : "A"),
             mod.cols || 1,
             mod.rows || 1,
           );
           const modLabel = getModuleLabel(item.itemCode || `POS#${idx + 1}`, isSet, modIdx);
           (mosqRecipe.profiles || []).forEach(rp => {
-            if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A")) return;
+            if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
             if (isMosquiteroTransomRole(rp.role)) return;
             const p = aluminum.find(a => a.id === rp.profileId);
             if (!p) return;
@@ -4623,7 +4623,7 @@ export const generateAssemblyOrderPDF = (
           baseRecipe,
           modW,
           modH,
-          mod.leafAlternative,
+          mod.leafAlternative || (mod.isDVH ? "B" : "A"),
           mod.cols || 1,
           mod.rows || 1,
         );
@@ -4938,7 +4938,7 @@ export const generateGlassOptimizationPDF = (
           baseRecipe,
           modW,
           modH,
-          mod.leafAlternative,
+          mod.leafAlternative || (mod.isDVH ? "B" : "A"),
           mod.cols || 1,
           mod.rows || 1,
         );

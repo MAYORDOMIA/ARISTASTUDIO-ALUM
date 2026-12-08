@@ -191,7 +191,9 @@ const ObrasModule: React.FC<Props> = ({
           else if (visualType.includes("double") || visualType.includes("doble") || visualType.includes("2h")) numLeaves = 2;
         }
 
+        const effectiveAlt = mod.leafAlternative || (mod.isDVH ? "B" : "A");
         const activeProfiles = (recipe.profiles || []).filter(rp => {
+          if (rp.alternative && rp.alternative !== effectiveAlt) return false;
           const r = rp.role?.toLowerCase() || "";
           if (r.includes("columna") || r.includes("montante")) return rp.profileId === activeMullionId;
           if (r.includes("trave")) return rp.profileId === activeTransomId;
@@ -433,12 +435,12 @@ const ObrasModule: React.FC<Props> = ({
               recipe,
               modW,
               modH,
-              mod.leafAlternative,
+              mod.leafAlternative || (mod.isDVH ? "B" : "A"),
               mod.cols || 1,
               mod.rows || 1,
             );
             (mosqRecipe.profiles || []).forEach((rp) => {
-              if (rp.alternative && rp.alternative !== (mod.leafAlternative || "A")) return;
+              if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
               if (isMosquiteroTransomRole(rp.role)) return;
               const pDef = aluminum.find((a) => a.id === rp.profileId);
               if (!pDef) return;

@@ -32,6 +32,7 @@ import {
   ShieldCheck,
   HelpCircle,
   ClipboardPaste,
+  MoreVertical,
 } from "lucide-react";
 import {
   ProductRecipe,
@@ -772,9 +773,22 @@ const ProductRecipeEditor: React.FC<Props> = ({
   const [isNewRecipeModalOpen, setIsNewRecipeModalOpen] = useState(false);
   const [isActivationModalOpen, setIsActivationModalOpen] = useState(false);
   const [isReportImporterOpen, setIsReportImporterOpen] = useState(false);
+  const [isSidebarMenuOpen, setIsSidebarMenuOpen] = useState(false);
   const [showWarning, setShowWarning] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const importFileRef = useRef<HTMLInputElement>(null);
+  const sidebarMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isSidebarMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (sidebarMenuRef.current && !sidebarMenuRef.current.contains(event.target as Node)) {
+        setIsSidebarMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [isSidebarMenuOpen]);
 
   const handleCreateMissingMaterials = async (
     missingProfiles: Array<{
@@ -1330,34 +1344,130 @@ const ProductRecipeEditor: React.FC<Props> = ({
         </div>
       )}
 
-      <div className="w-full lg:w-80 flex flex-col gap-4">
-        <div className="bg-white border border-slate-200 rounded-[1.5rem] p-5 shadow-sm flex flex-col h-auto lg:h-[85vh] transition-colors">
-          <div className="flex items-center gap-3 border-b border-slate-50 pb-4">
-            <div className="w-10 h-10 bg-sky-500 rounded-xl flex items-center justify-center text-white shadow-lg">
-              <Shapes size={20} />
+      <div className="w-full lg:w-80 shrink-0 flex flex-col gap-4">
+        <div className="bg-white border border-slate-200 rounded-[1.5rem] p-4 shadow-sm flex flex-col h-auto lg:h-[85vh] transition-colors">
+          {/* Encabezado compacto + menú de herramientas */}
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 bg-sky-500 rounded-xl flex items-center justify-center text-white shadow-md shrink-0">
+                <Shapes size={18} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-[10px] font-black uppercase text-slate-800 tracking-widest truncate">
+                  Sistemas Maestros
+                </h3>
+                <p className="text-[9px] font-bold text-slate-400">
+                  {filteredRecipes.length} {filteredRecipes.length === 1 ? "receta" : "recetas"}
+                  {filteredRecipes.length !== recipes.length ? ` de ${recipes.length}` : ""}
+                </p>
+              </div>
             </div>
-            <div>
-              <h3 className="text-[10px] font-black uppercase text-slate-800 tracking-widest">
-                Sistemas Maestros
-              </h3>
+
+            <div className="relative shrink-0" ref={sidebarMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsSidebarMenuOpen((prev) => !prev)}
+                title="Herramientas de biblioteca"
+                className={`p-2 rounded-xl border transition-colors ${
+                  isSidebarMenuOpen
+                    ? "bg-slate-900 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-500 border-slate-200 hover:bg-slate-100 hover:text-slate-800"
+                }`}
+              >
+                <MoreVertical size={15} />
+              </button>
+
+              {isSidebarMenuOpen && (
+                <div className="absolute right-0 top-full mt-1.5 w-52 bg-white border border-slate-200 rounded-2xl shadow-xl py-1.5 z-50 animate-in fade-in zoom-in-95 duration-150">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSidebarMenuOpen(false);
+                      handleExportRecipes();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Download size={13} className="text-slate-400" /> Exportar JSON
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSidebarMenuOpen(false);
+                      importFileRef.current?.click();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider text-slate-700 hover:bg-slate-50 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Upload size={13} className="text-slate-400" /> Importar JSON
+                  </button>
+                  <div className="my-1 border-t border-slate-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSidebarMenuOpen(false);
+                      handleRemoveDuplicates();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider text-amber-600 hover:bg-amber-50 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Tag size={13} /> Eliminar Duplicadas
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSidebarMenuOpen(false);
+                      handleDeleteAllRecipes();
+                    }}
+                    className="w-full px-3.5 py-2.5 text-left text-[10px] font-black uppercase tracking-wider text-red-600 hover:bg-red-50 flex items-center gap-2.5 transition-colors"
+                  >
+                    <Trash2 size={13} /> Eliminar Todas
+                  </button>
+                </div>
+              )}
+              <input
+                type="file"
+                ref={importFileRef}
+                onChange={handleImportRecipes}
+                className="hidden"
+                accept=".json"
+              />
             </div>
           </div>
 
-          {/* Filtro de Pestañas: Todas / Tipologías / Complementarias */}
-          <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl gap-1 mt-3">
+          {/* Acciones principales compactas en 1 sola fila */}
+          <div className="grid grid-cols-2 gap-1.5 mt-2.5 shrink-0">
             <button
+              type="button"
+              onClick={addNewRecipe}
+              className="bg-slate-900 text-white font-black py-2.5 px-2.5 rounded-xl text-[9px] uppercase tracking-wider hover:bg-sky-500 transition-all flex items-center justify-center gap-1.5 shadow-sm"
+            >
+              <Plus size={13} /> Nueva
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsReportImporterOpen(true)}
+              className="bg-sky-50 text-sky-700 font-black py-2.5 px-2.5 rounded-xl text-[9px] uppercase tracking-wider hover:bg-sky-100 border border-sky-200 transition-all flex items-center justify-center gap-1.5"
+            >
+              <ClipboardPaste size={13} /> Pegar Parte
+            </button>
+          </div>
+
+          {/* Filtro de Pestañas: Todas / Tipologías / Complementarias */}
+          <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl gap-1 mt-2.5 shrink-0">
+            <button
+              type="button"
               onClick={() => setRecipeTypeFilter("all")}
               className={`py-1.5 px-1 rounded-lg text-[8px] font-black uppercase tracking-wider transition-all text-center ${recipeTypeFilter === "all" ? "bg-white text-slate-800 shadow-sm" : "text-slate-500 hover:text-slate-800"}`}
             >
               Todas
             </button>
             <button
+              type="button"
               onClick={() => setRecipeTypeFilter("standard")}
               className={`py-1.5 px-1 rounded-lg text-[8px] font-black uppercase tracking-wider transition-all text-center ${recipeTypeFilter === "standard" ? "bg-sky-500 text-white shadow-sm" : "text-slate-500 hover:text-sky-600"}`}
             >
               Tipologías
             </button>
             <button
+              type="button"
               onClick={() => setRecipeTypeFilter("complementary")}
               className={`py-1.5 px-1 rounded-lg text-[8px] font-black uppercase tracking-wider transition-all text-center ${recipeTypeFilter === "complementary" ? "bg-purple-600 text-white shadow-sm" : "text-purple-600 hover:text-purple-800"}`}
             >
@@ -1365,122 +1475,102 @@ const ProductRecipeEditor: React.FC<Props> = ({
             </button>
           </div>
 
-          <div className="relative mt-3">
+          {/* Buscador */}
+          <div className="relative mt-2.5 shrink-0">
             <Search
               className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300"
               size={14}
             />
             <input
-              className="w-full bg-slate-50 border border-slate-100 pl-9 pr-3 py-2.5 rounded-xl text-[10px] font-bold uppercase outline-none focus:border-sky-500 shadow-inner"
+              className="w-full bg-slate-50 border border-slate-100 pl-9 pr-8 py-2 rounded-xl text-[10px] font-bold uppercase outline-none focus:border-sky-500 shadow-inner"
               placeholder="Filtrar por nombre o línea..."
               value={searchFilter}
               onChange={(e) => setSearchFilter(e.target.value)}
             />
+            {searchFilter && (
+              <button
+                type="button"
+                onClick={() => setSearchFilter("")}
+                title="Limpiar búsqueda"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 p-0.5"
+              >
+                <X size={13} />
+              </button>
+            )}
           </div>
 
-          <div className="flex-1 overflow-y-auto custom-scrollbar space-y-2 pr-1 mt-4">
-            {filteredRecipes.map((r) => {
-              const isComp = isComplementaryRecipe(r);
-              const isSelected = editingId === r.id;
+          {/* Lista de recetas con máximo espacio disponible */}
+          <div className="flex-1 min-h-[260px] max-h-[50vh] lg:max-h-none overflow-y-auto custom-scrollbar space-y-2 pr-1 mt-3">
+            {filteredRecipes.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center py-8 px-4 text-slate-400">
+                <Shapes size={24} className="mb-2 opacity-40" />
+                <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                  Sin coincidencias
+                </p>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Probá limpiar el filtro o cambiar de pestaña.
+                </p>
+              </div>
+            ) : (
+              filteredRecipes.map((r) => {
+                const isComp = isComplementaryRecipe(r);
+                const isSelected = editingId === r.id;
 
-              return (
-                <button
-                  key={r.id}
-                  onClick={() => handleSelectRecipe(r.id)}
-                  className={`w-full text-left p-3 rounded-2xl border transition-all flex items-center gap-3 ${
-                    isSelected
-                      ? isComp
-                        ? "bg-purple-600 border-purple-700 text-white shadow-lg"
-                        : "bg-sky-500 border-sky-600 text-white shadow-lg"
-                      : isComp
-                        ? "bg-purple-50/70 border-purple-200 hover:border-purple-400 text-purple-950"
-                        : "bg-white border-slate-100 hover:border-sky-200 text-slate-600"
-                  }`}
-                >
-                  <div
-                    className={`w-11 h-11 rounded-xl border p-1 shrink-0 flex items-center justify-center transition-colors ${
+                return (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => handleSelectRecipe(r.id)}
+                    className={`w-full text-left p-2.5 rounded-2xl border transition-all flex items-center gap-3 ${
                       isSelected
-                        ? "bg-white/20 border-white/30"
+                        ? isComp
+                          ? "bg-purple-600 border-purple-700 text-white shadow-md"
+                          : "bg-sky-500 border-sky-600 text-white shadow-md"
                         : isComp
-                          ? "bg-purple-100/90 border-purple-200 text-purple-700"
-                          : "bg-slate-50 border-slate-100"
+                          ? "bg-purple-50/70 border-purple-200 hover:border-purple-400 text-purple-950"
+                          : "bg-white border-slate-100 hover:border-sky-200 text-slate-600"
                     }`}
                   >
-                    {isComp ? (
-                      <Layers size={18} className={isSelected ? "text-white" : "text-purple-600"} />
-                    ) : (
-                      <RecipeIllustrationPreview visualType={r.visualType || ""} />
-                    )}
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex justify-between items-center mb-0.5">
-                      <span
-                        className={`text-[8px] font-black uppercase tracking-widest ${
-                          isSelected
-                            ? isComp
-                              ? "text-purple-200"
-                              : "text-sky-200"
-                            : isComp
-                              ? "text-purple-600 font-bold"
-                              : "text-sky-600"
-                        }`}
-                      >
-                        {isComp ? "⚡ COMPLEMENTARIA" : r.line}
+                    <div
+                      className={`w-10 h-10 rounded-xl border p-1 shrink-0 flex items-center justify-center transition-colors ${
+                        isSelected
+                          ? "bg-white/20 border-white/30"
+                          : isComp
+                            ? "bg-purple-100/90 border-purple-200 text-purple-700"
+                            : "bg-slate-50 border-slate-100"
+                      }`}
+                    >
+                      {isComp ? (
+                        <Layers size={17} className={isSelected ? "text-white" : "text-purple-600"} />
+                      ) : (
+                        <RecipeIllustrationPreview visualType={r.visualType || ""} />
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex justify-between items-center mb-0.5">
+                        <span
+                          className={`text-[8px] font-black uppercase tracking-widest ${
+                            isSelected
+                              ? isComp
+                                ? "text-purple-200"
+                                : "text-sky-200"
+                              : isComp
+                                ? "text-purple-600 font-bold"
+                                : "text-sky-600"
+                          }`}
+                        >
+                          {isComp ? "⚡ COMPLEMENTARIA" : r.line}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-black uppercase truncate block">
+                        {r.name}
                       </span>
                     </div>
-                    <span className="text-[11px] font-black uppercase truncate block">
-                      {r.name}
-                    </span>
-                  </div>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })
+            )}
           </div>
-          <div className="grid grid-cols-2 gap-2 mt-4">
-            <button
-              onClick={handleExportRecipes}
-              className="flex items-center justify-center gap-2 p-3 bg-slate-50 rounded-xl text-[8px] font-black uppercase hover:bg-slate-100 border border-slate-200"
-            >
-              <Download size={12} /> Exportar
-            </button>
-            <button
-              onClick={() => importFileRef.current?.click()}
-              className="flex items-center justify-center gap-2 p-3 bg-slate-50 rounded-xl text-[8px] font-black uppercase hover:bg-slate-100 border border-slate-200"
-            >
-              <Upload size={12} /> Importar
-            </button>
-            <input
-              type="file"
-              ref={importFileRef}
-              onChange={handleImportRecipes}
-              className="hidden"
-              accept=".json"
-            />
-          </div>
-          <button
-            onClick={addNewRecipe}
-            className="w-full bg-slate-900 text-white font-black py-4 rounded-xl text-[9px] uppercase tracking-widest hover:bg-sky-500 transition-all mt-2 flex items-center justify-center gap-2"
-          >
-            <Plus size={14} /> Nueva Ingeniería
-          </button>
-          <button
-            onClick={() => setIsReportImporterOpen(true)}
-            className="w-full bg-sky-50 text-sky-700 font-black py-3 rounded-xl text-[8px] uppercase tracking-widest hover:bg-sky-100 border border-sky-200 transition-all mt-2 flex items-center justify-center gap-2"
-          >
-            <ClipboardPaste size={14} /> Pegar Parte de Producción
-          </button>
-          <button
-            onClick={handleDeleteAllRecipes}
-            className="w-full bg-red-50 text-red-600 font-black py-3 rounded-xl text-[8px] uppercase tracking-widest hover:bg-red-100 border border-red-100 transition-all mt-2 flex items-center justify-center gap-2"
-          >
-            <Trash2 size={14} /> Eliminar Todas
-          </button>
-          <button
-            onClick={handleRemoveDuplicates}
-            className="w-full bg-amber-50 text-amber-600 font-black py-3 rounded-xl text-[8px] uppercase tracking-widest hover:bg-amber-100 border border-amber-100 transition-all mt-2 flex items-center justify-center gap-2"
-          >
-            <Tag size={14} /> Eliminar Duplicadas
-          </button>
         </div>
       </div>
       <div className="flex-1 min-w-0">
@@ -2250,23 +2340,22 @@ const ProductRecipeEditor: React.FC<Props> = ({
                         ))}
                       </select>
                     </div>
-                    {recipe.visualType?.includes("sliding") && (
-                      <div className="col-span-1">
-                        <select
-                          className="w-full bg-transparent text-[9px] font-black uppercase outline-none "
-                          value={rp.alternative || ""}
-                          onChange={(e) => {
-                            const updated = [...recipe.profiles];
-                            updated[idx].alternative = e.target.value as any;
-                            updateRecipe(recipe.id, { profiles: updated });
-                          }}
-                        >
-                          <option value="">-</option>
-                          <option value="A">A</option>
-                          <option value="B">B</option>
-                        </select>
-                      </div>
-                    )}
+                    <div className="col-span-1">
+                      <select
+                        title="Alternativa de Hoja (A = Vidrio Simple / B = DVH)"
+                        className="w-full bg-transparent text-[9px] font-black uppercase outline-none"
+                        value={rp.alternative || ""}
+                        onChange={(e) => {
+                          const updated = [...recipe.profiles];
+                          updated[idx].alternative = (e.target.value || undefined) as any;
+                          updateRecipe(recipe.id, { profiles: updated });
+                        }}
+                      >
+                        <option value="">-</option>
+                        <option value="A">A</option>
+                        <option value="B">B</option>
+                      </select>
+                    </div>
                     <div className="col-span-1">
                       <input
                         type="number"
