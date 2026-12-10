@@ -17,9 +17,12 @@ import {
 import { evaluateFormula } from "../services/calculator";
 import {
   buildRecipeFromParsedReport,
+  findAccessoryByCode,
+  findAluminumByCode,
   ParsedProductionReport,
   parseProductionReportText,
   recomputeFormulaFromReference,
+  ReportParsingMode,
 } from "../services/productionReportParser";
 
 interface Props {
@@ -81,19 +84,27 @@ const ProductionReportImporterModal: React.FC<Props> = ({
   onCreateMissingMaterials,
 }) => {
   const [rawText, setRawText] = useState("");
+  const [parsingMode, setParsingMode] = useState<ReportParsingMode>("auto");
   const [parsed, setParsed] = useState<ParsedProductionReport | null>(null);
+  const [selectedProfiles, setSelectedProfiles] = useState<Record<number, boolean>>({});
   const [selectedAccessories, setSelectedAccessories] = useState<Record<number, boolean>>({});
   const [isCreatingMaterials, setIsCreatingMaterials] = useState(false);
   const [creationNotice, setCreationNotice] = useState<string | null>(null);
 
-  const handleAnalyze = (inputText?: string) => {
+  const handleAnalyze = (inputText?: string, modeOverride?: ReportParsingMode) => {
     const textToParse = inputText !== undefined ? inputText : rawText;
     if (!textToParse.trim()) return;
-    const result = parseProductionReportText(textToParse, aluminum, accessories);
+    const activeMode = modeOverride !== undefined ? modeOverride : parsingMode;
+    const result = parseProductionReportText(textToParse, aluminum, accessories, activeMode);
+    const initialProfFlags: Record<number, boolean> = {};
+    result.profiles.forEach((prof, idx) => {
+      initialProfFlags[idx] = prof.includeByDefault !== false;
+    });
     const initialFlags: Record<number, boolean> = {};
     result.accessories.forEach((acc, idx) => {
       initialFlags[idx] = acc.includeByDefault;
     });
+    setSelectedProfiles(initialProfFlags);
     setSelectedAccessories(initialFlags);
     setCreationNotice(null);
     setParsed(result);
@@ -102,6 +113,7 @@ const ProductionReportImporterModal: React.FC<Props> = ({
   const handleReset = () => {
     setRawText("");
     setParsed(null);
+    setSelectedProfiles({});
     setSelectedAccessories({});
     setCreationNotice(null);
   };
@@ -113,10 +125,13 @@ const ProductionReportImporterModal: React.FC<Props> = ({
       aluminum,
       accessories,
       selectedAccessories,
+      selectedProfiles,
     );
-  }, [parsed, aluminum, accessories, selectedAccessories]);
+  }, [parsed, aluminum, accessories, selectedAccessories, selectedProfiles]);
 
   if (!isOpen) return null;
+
+  const isCatalogFormat = parsed?.sourceFormat === "catalog_cut_sheet";
 
   const handleUpdateReference = (
     nextBaseW: number,
@@ -129,22 +144,44 @@ const ProductionReportImporterModal: React.FC<Props> = ({
     const safeH = Math.max(100, nextBaseH || 1000);
     const safeLeaves = Math.max(1, nextLeaves || 1);
 
-    const updatedProfiles = parsed.profiles.map((p) => ({
-      ...p,
-      formula: recomputeFormulaFromReference(
-        p.lengthMm,
-        p.axis,
-        p.role,
-        safeW,
-        safeH,
-        safeLeaves,
-        nextIsSliding,
-      ),
-    }));
+    const updatedProfiles = parsed.profiles.map((p) => {
+      if (isCatalogFormat) {
+        const evaluatedLen = Math.round(evaluateFormula(p.formula, safeW, safeH, 1, 1) * 10) / 10;
+        return {
+          ...p,
+          lengthMm: Number.isFinite(evaluatedLen) && evaluatedLen > 0 ? evaluatedLen : p.lengthMm,
+        };
+      }
+      return {
+        ...p,
+        formula: recomputeFormulaFromReference(
+          p.lengthMm,
+          p.axis,
+          p.role,
+          safeW,
+          safeH,
+          safeLeaves,
+          nextIsSliding,
+        ),
+      };
+    });
 
     let nextGlassW = parsed.glassFormulaW;
     let nextGlassH = parsed.glassFormulaH;
-    if (parsed.glassWidthMm > 0 && parsed.glassHeightMm > 0) {
+    let nextGlassWidthMm = parsed.glassWidthMm;
+    let nextGlassHeightMm = parsed.glassHeightMm;
+    if (isCatalogFormat) {
+      if (parsed.hasCatalogGlass) {
+        nextGlassWidthMm = Math.max(
+          0,
+          Math.round(evaluateFormula(nextGlassW, safeW, safeH, 1, 1) * 10) / 10,
+        );
+        nextGlassHeightMm = Math.max(
+          0,
+          Math.round(evaluateFormula(nextGlassH, safeW, safeH, 1, 1) * 10) / 10,
+        );
+      }
+    } else if (parsed.glassWidthMm > 0 && parsed.glassHeightMm > 0) {
       const usesDiv =
         nextIsSliding ||
         (safeLeaves > 1 && parsed.glassPanesCount === safeLeaves);
@@ -162,6 +199,8 @@ const ProductionReportImporterModal: React.FC<Props> = ({
       leaves: safeLeaves,
       isSliding: nextIsSliding,
       profiles: updatedProfiles,
+      glassWidthMm: nextGlassWidthMm,
+      glassHeightMm: nextGlassHeightMm,
       glassFormulaW: nextGlassW,
       glassFormulaH: nextGlassH,
     });
@@ -213,13 +252,45 @@ const ProductionReportImporterModal: React.FC<Props> = ({
         <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-4 shrink-0">
           <div className="min-w-0">
             <h3 className="text-base font-bold text-slate-900 truncate">
-              Importar desde Parte de Producción
+              Importar Receta desde Texto (Parte de Producción o Catálogo)
             </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Pegá el texto copiado de otra app para convertir medidas, cortes y accesorios en una receta paramétrica.
+              Pegá un Parte de Producción o una tabla de "Medidas de corte" (Perfiles y Accesorios) para convertirla en una receta paramétrica sin IA.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {parsed && rawText.trim() && (
+              <div className="hidden sm:flex items-center rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setParsingMode("production_report");
+                    handleAnalyze(rawText, "production_report");
+                  }}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    !isCatalogFormat
+                      ? "bg-white text-slate-900 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Lectura 1: Parte
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setParsingMode("catalog_cut_sheet");
+                    handleAnalyze(rawText, "catalog_cut_sheet");
+                  }}
+                  className={`px-2.5 py-1 rounded-md transition-colors ${
+                    isCatalogFormat
+                      ? "bg-white text-sky-700 shadow-sm"
+                      : "text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  Lectura 2: Catálogo
+                </button>
+              </div>
+            )}
             {parsed && (
               <button
                 type="button"
@@ -244,25 +315,47 @@ const ProductionReportImporterModal: React.FC<Props> = ({
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
           {!parsed ? (
             <div className="space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <label className="text-xs font-semibold text-slate-700">
-                  Texto del Parte de Producción (medida de referencia recomendada: 1000 x 1000 mm)
-                </label>
-                <span className="text-xs text-slate-500">
-                  Sin IA · Cálculo matemático directo
-                </span>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Modo de lectura del texto (100% sin IA)
+                  </label>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Lectura 1 mantiene su lógica original; Lectura 2 interpreta Perfiles (A/H y corte 45°/90° o Inglete/Recto), Accesorios/Guarniciones y Vidrios.
+                  </p>
+                </div>
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-1 shrink-0">
+                  {[
+                    { id: "auto" as const, label: "Automática" },
+                    { id: "production_report" as const, label: "Lectura 1: Parte" },
+                    { id: "catalog_cut_sheet" as const, label: "Lectura 2: Catálogo" },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setParsingMode(opt.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap ${
+                        parsingMode === opt.id
+                          ? "bg-white text-slate-900 shadow-sm"
+                          : "text-slate-600 hover:text-slate-900"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
               <textarea
                 rows={14}
                 className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs text-slate-800 outline-none focus:border-sky-500 focus:bg-white transition-colors"
-                placeholder={`Pegá acá el texto completo del Parte de Producción...\n\nEjemplo:\n   1  VC1   CORREDIZA ROTONDA 640 FUSION HYDRO, de 1000x1000, BLANCO ALUAR, 2 hojas, Tapajunta Entero.\n. Perfiles de Marco y Hojas\n     ADR63  Mco Corr Rot640Corr   1  1000 I  (Umb 40)  (0,96)\n     ...`}
+                placeholder={`Podés pegar cualquiera de estos formatos:\n\n1) LECTURA 1 - PARTE DE PRODUCCIÓN (medida 1000x1000):\n1  VC1  CORREDIZA ROTONDA 640, de 1000x1000, 2 hojas\nADR63  Mco Corr Rot640Corr  1  1000 I  (Umb 40)  (0,96)\n\n2) LECTURA 2 - TARJETA / CATÁLOGO (Perfiles, Vidrios y Accesorios):\nAluar · Módena · Ventana Banderola y Ventiluz\nDescuento de Perfiles (A=1000 × H=1000 mm)\n2 6216 Jambas de marco H 1000 mm 45°/45°\n2 6215 / 6227 Jambas hoja H-39 961 mm 45°/45°\nDescuento de Vidrios (1 paño) -> Fórmula: A-125 × H-125\nAccesorios, Herrajes y Guarniciones -> E69 Escuadra de armado 8 u.`}
                 value={rawText}
                 onChange={(e) => setRawText(e.target.value)}
                 onPaste={(e) => {
                   const pasted = e.clipboardData.getData("text");
                   if (pasted && pasted.trim().length > 30 && !rawText.trim()) {
                     setRawText(pasted);
-                    setTimeout(() => handleAnalyze(pasted), 30);
+                    setTimeout(() => handleAnalyze(pasted, parsingMode), 30);
                   }
                 }}
               />
@@ -479,9 +572,11 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                   <table className="w-full text-left border-collapse text-xs">
                     <thead>
                       <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-semibold">
+                        <th className="py-2.5 px-3 text-center">Incluir</th>
                         <th className="py-2.5 px-3">Código</th>
                         <th className="py-2.5 px-3">Detalle / Base</th>
                         <th className="py-2.5 px-3">Rol</th>
+                        <th className="py-2.5 px-3 text-center">Sel.</th>
                         <th className="py-2.5 px-3 text-center">Eje</th>
                         <th className="py-2.5 px-3">Fórmula</th>
                         <th className="py-2.5 px-3 text-right">Check Base</th>
@@ -492,11 +587,11 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {parsed.profiles.map((p, idx) => {
-                        const matched = aluminum.find(
-                          (a) =>
-                            a.code.trim().toUpperCase() ===
-                            p.code.trim().toUpperCase(),
-                        );
+                        const profChecked =
+                          selectedProfiles[idx] !== undefined
+                            ? selectedProfiles[idx]
+                            : p.includeByDefault !== false;
+                        const matched = findAluminumByCode(aluminum, p.code);
                         const evaluated = Math.round(
                           evaluateFormula(
                             p.formula,
@@ -506,9 +601,26 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                             1,
                           ) * 10,
                         ) / 10;
-                        const matchesRef = Math.abs(evaluated - p.lengthMm) < 0.6;
+                        const matchesRef =
+                          isCatalogFormat || Math.abs(evaluated - p.lengthMm) < 0.6;
                         return (
-                          <tr key={idx} className="hover:bg-slate-50/70">
+                          <tr
+                            key={idx}
+                            className={`hover:bg-slate-50/70 ${!profChecked ? "opacity-50" : ""}`}
+                          >
+                            <td className="py-2 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={profChecked}
+                                onChange={(e) =>
+                                  setSelectedProfiles({
+                                    ...selectedProfiles,
+                                    [idx]: e.target.checked,
+                                  })
+                                }
+                                className="rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+                              />
+                            </td>
                             <td className="py-2 px-3 font-mono font-semibold text-slate-900 whitespace-nowrap">
                               {p.code}
                             </td>
@@ -528,15 +640,17 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                                   next[idx] = {
                                     ...p,
                                     role: nextRole,
-                                    formula: recomputeFormulaFromReference(
-                                      p.lengthMm,
-                                      p.axis,
-                                      nextRole,
-                                      parsed.baseWidth,
-                                      parsed.baseHeight,
-                                      parsed.leaves,
-                                      parsed.isSliding,
-                                    ),
+                                    formula: isCatalogFormat
+                                      ? p.formula
+                                      : recomputeFormulaFromReference(
+                                          p.lengthMm,
+                                          p.axis,
+                                          nextRole,
+                                          parsed.baseWidth,
+                                          parsed.baseHeight,
+                                          parsed.leaves,
+                                          parsed.isSliding,
+                                        ),
                                   };
                                   setParsed({ ...parsed, profiles: next });
                                 }}
@@ -549,6 +663,23 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                               </select>
                             </td>
                             <td className="py-2 px-3 text-center">
+                              <select
+                                className="px-1.5 py-1 rounded border border-slate-200 bg-white text-xs font-mono font-semibold text-slate-700 outline-none focus:border-sky-500"
+                                value={p.alternative || ""}
+                                title="Selector de Hoja A / B (opcional)"
+                                onChange={(e) => {
+                                  const nextAlt = (e.target.value || undefined) as "A" | "B" | undefined;
+                                  const next = [...parsed.profiles];
+                                  next[idx] = { ...p, alternative: nextAlt };
+                                  setParsed({ ...parsed, profiles: next });
+                                }}
+                              >
+                                <option value="">-</option>
+                                <option value="A">A</option>
+                                <option value="B">B</option>
+                              </select>
+                            </td>
+                            <td className="py-2 px-3 text-center">
                               <button
                                 type="button"
                                 onClick={() => {
@@ -557,15 +688,17 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                                   next[idx] = {
                                     ...p,
                                     axis: nextAxis,
-                                    formula: recomputeFormulaFromReference(
-                                      p.lengthMm,
-                                      nextAxis,
-                                      p.role,
-                                      parsed.baseWidth,
-                                      parsed.baseHeight,
-                                      parsed.leaves,
-                                      parsed.isSliding,
-                                    ),
+                                    formula: isCatalogFormat
+                                      ? p.formula
+                                      : recomputeFormulaFromReference(
+                                          p.lengthMm,
+                                          nextAxis,
+                                          p.role,
+                                          parsed.baseWidth,
+                                          parsed.baseHeight,
+                                          parsed.leaves,
+                                          parsed.isSliding,
+                                        ),
                                   };
                                   setParsed({ ...parsed, profiles: next });
                                 }}
@@ -594,7 +727,9 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                               >
                                 {evaluated} mm
                               </span>
-                              <span className="text-slate-400"> / {p.lengthMm}</span>
+                              {!isCatalogFormat && (
+                                <span className="text-slate-400"> / {p.lengthMm}</span>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-center font-mono tabular-nums">
                               <input
@@ -616,7 +751,9 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                               {p.cutStart}° / {p.cutEnd}°
                             </td>
                             <td className="py-2 px-3 whitespace-nowrap">
-                              {matched ? (
+                              {!profChecked ? (
+                                <span className="text-slate-400">Omitido</span>
+                              ) : matched ? (
                                 <span className="text-emerald-700 font-medium">
                                   En catálogo
                                 </span>
@@ -636,14 +773,17 @@ const ProductionReportImporterModal: React.FC<Props> = ({
 
               {/* Tapajuntas + Glass */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-xl border border-slate-200 space-y-2">
-                  <div className="flex items-center justify-between">
+                <div className="p-4 rounded-xl border border-slate-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
                     <h4 className="text-xs font-bold text-slate-900">
                       Fórmulas de Vidrio
                     </h4>
                     {parsed.glassDetail && (
                       <span className="text-xs text-slate-500 font-mono tabular-nums">
-                        Parte: {parsed.glassPanesCount} × {parsed.glassWidthMm}×{parsed.glassHeightMm} mm
+                        {parsed.glassDetail}:{" "}
+                        {isCatalogFormat
+                          ? `${parsed.glassWidthMm}×${parsed.glassHeightMm} mm`
+                          : `${parsed.glassPanesCount} × ${parsed.glassWidthMm}×${parsed.glassHeightMm} mm`}
                       </span>
                     )}
                   </div>
@@ -673,6 +813,34 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                       />
                     </div>
                   </div>
+                  {(parsed.dvhFormulaW !== undefined || parsed.dvhFormulaH !== undefined) && (
+                    <div className="grid grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+                      <div>
+                        <label className="block text-xs text-slate-500 mb-1">
+                          DVH Ancho
+                        </label>
+                        <input
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono text-xs text-slate-900 outline-none focus:border-sky-500"
+                          value={parsed.dvhFormulaW || ""}
+                          onChange={(e) =>
+                            setParsed({ ...parsed, dvhFormulaW: e.target.value })
+                          }
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-slate-500 mb-1">
+                          DVH Alto
+                        </label>
+                        <input
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 font-mono text-xs text-slate-900 outline-none focus:border-sky-500"
+                          value={parsed.dvhFormulaH || ""}
+                          onChange={(e) =>
+                            setParsed({ ...parsed, dvhFormulaH: e.target.value })
+                          }
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="p-4 rounded-xl border border-slate-200 space-y-2">
@@ -758,11 +926,7 @@ const ProductionReportImporterModal: React.FC<Props> = ({
                           selectedAccessories[idx] !== undefined
                             ? selectedAccessories[idx]
                             : acc.includeByDefault;
-                        const matched = accessories.find(
-                          (a) =>
-                            a.code.trim().toUpperCase() ===
-                            acc.code.trim().toUpperCase(),
-                        );
+                        const matched = findAccessoryByCode(accessories, acc.code);
                         const linearMeters = acc.isLinear
                           ? Math.round(
                               (evaluateFormula(

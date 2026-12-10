@@ -1446,7 +1446,7 @@ const ProductRecipeEditor: React.FC<Props> = ({
               onClick={() => setIsReportImporterOpen(true)}
               className="bg-sky-50 text-sky-700 font-black py-2.5 px-2.5 rounded-xl text-[9px] uppercase tracking-wider hover:bg-sky-100 border border-sky-200 transition-all flex items-center justify-center gap-1.5"
             >
-              <ClipboardPaste size={13} /> Pegar Parte
+              <ClipboardPaste size={13} /> Pegar Receta
             </button>
           </div>
 

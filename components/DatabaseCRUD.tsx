@@ -1,4 +1,4 @@
-import React, { useState, useRef } from "react";
+import React, { useState, useRef, useMemo } from "react";
 import {
   Plus,
   Trash2,
@@ -18,6 +18,10 @@ import {
   Database,
   Cloud,
   RefreshCw,
+  Lock,
+  Unlock,
+  ShieldAlert,
+  X,
 } from "lucide-react";
 import {
   AluminumProfile,
@@ -37,6 +41,12 @@ import {
   saveBulkData,
   wipeUserInventory,
 } from "../src/services/migrationService";
+import {
+  buildMaterialUsageIndex,
+  getUsage,
+  MaterialCategory,
+  MaterialUsageInfo,
+} from "../services/materialUsage";
 interface Props {
   aluminum: AluminumProfile[];
   setAluminum: (data: AluminumProfile[]) => void;
@@ -82,6 +92,206 @@ const DatabaseCRUD: React.FC<Props> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newElement, setNewElement] = useState<any>({});
+
+  // Protección de materiales asignados a recetas o presupuestos
+  const usageIndex = useMemo(
+    () => buildMaterialUsageIndex(recipes, quotes, blindPanels, dvhInputs),
+    [recipes, quotes, blindPanels, dvhInputs],
+  );
+  const [unlockedRowIds, setUnlockedRowIds] = useState<Record<string, boolean>>({});
+  const [precautionEditModal, setPrecautionEditModal] = useState<{
+    id: string;
+    category: MaterialCategory;
+    codeOrName: string;
+    detail: string;
+    fieldLabel: string;
+    usage: MaterialUsageInfo;
+  } | null>(null);
+  const [deleteProtectionModal, setDeleteProtectionModal] = useState<{
+    id: string;
+    category: MaterialCategory;
+    codeOrName: string;
+    detail: string;
+    usage: MaterialUsageInfo;
+    onConfirmDelete: () => void;
+  } | null>(null);
+  const [pendingExcelImport, setPendingExcelImport] = useState<{
+    alu: any[] | null;
+    gls: any[] | null;
+    acc: any[] | null;
+    bld: any[] | null;
+    dvh: any[] | null;
+    trt: any[] | null;
+  } | null>(null);
+
+  const openPrecautionModal = (
+    id: string,
+    category: MaterialCategory,
+    codeOrName: string,
+    detail: string,
+    fieldLabel: string,
+    usage: MaterialUsageInfo,
+  ) => {
+    setPrecautionEditModal({
+      id,
+      category,
+      codeOrName,
+      detail,
+      fieldLabel,
+      usage,
+    });
+  };
+
+  const requestProtectedDelete = (
+    id: string,
+    category: MaterialCategory,
+    codeOrName: string,
+    detail: string,
+    usage: MaterialUsageInfo,
+    onConfirmDelete: () => void,
+  ) => {
+    setDeleteProtectionModal({
+      id,
+      category,
+      codeOrName,
+      detail,
+      usage,
+      onConfirmDelete,
+    });
+  };
+
+  const getProtectedInputProps = (
+    category: MaterialCategory,
+    itemId: string,
+    codeOrName: string,
+    detail: string,
+    fieldLabel: string,
+    usage: MaterialUsageInfo,
+  ) => {
+    const locked = usage.inUse && !unlockedRowIds[itemId];
+    if (!locked) return {};
+    return {
+      readOnly: true,
+      title: `Protegido (${fieldLabel}): asignado a ${usage.recipeNames.length} receta(s). Haz clic para editar con precaución.`,
+      onMouseDown: (e: React.MouseEvent) => {
+        e.preventDefault();
+        openPrecautionModal(itemId, category, codeOrName, detail, fieldLabel, usage);
+      },
+      onKeyDown: (e: React.KeyboardEvent) => {
+        if (e.key !== "Tab") {
+          e.preventDefault();
+          openPrecautionModal(itemId, category, codeOrName, detail, fieldLabel, usage);
+        }
+      },
+    };
+  };
+
+  const getProtectedControlProps = (
+    category: MaterialCategory,
+    itemId: string,
+    codeOrName: string,
+    detail: string,
+    fieldLabel: string,
+    usage: MaterialUsageInfo,
+  ) => {
+    const locked = usage.inUse && !unlockedRowIds[itemId];
+    return {
+      locked,
+      guardClick: (e: React.MouseEvent) => {
+        if (!locked) return false;
+        e.preventDefault();
+        openPrecautionModal(itemId, category, codeOrName, detail, fieldLabel, usage);
+        return true;
+      },
+      guardKeyDown: (e: React.KeyboardEvent) => {
+        if (!locked || e.key === "Tab") return false;
+        e.preventDefault();
+        openPrecautionModal(itemId, category, codeOrName, detail, fieldLabel, usage);
+        return true;
+      },
+    };
+  };
+
+  const renderUsageAndDeleteCell = (
+    category: MaterialCategory,
+    itemId: string,
+    codeOrName: string,
+    detail: string,
+    usage: MaterialUsageInfo,
+    onConfirmDelete: () => void,
+    trashSize = 14,
+  ) => {
+    const isUnlocked = Boolean(unlockedRowIds[itemId]);
+    return (
+      <div className="flex items-center justify-end gap-1.5">
+        {usage.inUse && (
+          <button
+            type="button"
+            onClick={() => {
+              if (isUnlocked) {
+                setUnlockedRowIds((prev) => {
+                  const next = { ...prev };
+                  delete next[itemId];
+                  return next;
+                });
+              } else {
+                openPrecautionModal(
+                  itemId,
+                  category,
+                  codeOrName,
+                  detail,
+                  "Registro completo",
+                  usage,
+                );
+              }
+            }}
+            title={
+              isUnlocked
+                ? "Edición habilitada temporalmente. Clic para volver a bloquear."
+                : `Asignado a ${usage.recipeNames.length} receta(s) y ${usage.quoteRefs.length} presupuesto(s). Clic para desbloquear.`
+            }
+            className={`px-2 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider flex items-center gap-1 border transition-all whitespace-nowrap ${
+              isUnlocked
+                ? "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                : "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+            }`}
+          >
+            {isUnlocked ? <Unlock size={11} /> : <Lock size={11} />}
+            {isUnlocked
+              ? "Editando"
+              : usage.recipeNames.length > 0
+                ? `${usage.recipeNames.length} rec.`
+                : `${usage.quoteRefs.length} pres.`}
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={() =>
+            requestProtectedDelete(
+              itemId,
+              category,
+              codeOrName,
+              detail,
+              usage,
+              onConfirmDelete,
+            )
+          }
+          title={
+            usage.inRecipes
+              ? "No se puede eliminar: asignado a una o más recetas"
+              : "Eliminar registro"
+          }
+          className={
+            usage.inRecipes
+              ? "p-2 rounded-lg text-slate-300 hover:text-amber-600 hover:bg-amber-50 transition-all cursor-not-allowed"
+              : "btn-delete"
+          }
+        >
+          <Trash2 size={trashSize} />
+        </button>
+      </div>
+    );
+  };
 
   const openAddModal = () => {
     let initialFields: any = {};
@@ -750,19 +960,34 @@ const DatabaseCRUD: React.FC<Props> = ({
           ["Pinturas", "Colores", "Tratamientos"],
           "trt",
         );
+        if (recipes.length > 0 || quotes.length > 0) {
+          setPendingExcelImport({ alu, gls, acc, bld, dvh, trt });
+          if (fileInputRef.current) fileInputRef.current.value = "";
+          return;
+        }
         if (alu) setAluminum(alu);
         if (gls) setGlasses(gls);
         if (acc) setAccessories(acc);
         if (bld) setBlindPanels(bld);
         if (dvh) setDvhInputs(dvh);
         if (trt) setTreatments(trt);
-        alert("Base de Datos Sincronizada Correctamente.");
         if (fileInputRef.current) fileInputRef.current.value = "";
       } catch (err) {
-        alert("Error crítico al procesar el Excel.");
+        console.error("Error crítico al procesar el Excel:", err);
       }
     };
     reader.readAsArrayBuffer(file);
+  };
+
+  const applyPendingExcelImport = () => {
+    if (!pendingExcelImport) return;
+    if (pendingExcelImport.alu) setAluminum(pendingExcelImport.alu);
+    if (pendingExcelImport.gls) setGlasses(pendingExcelImport.gls);
+    if (pendingExcelImport.acc) setAccessories(pendingExcelImport.acc);
+    if (pendingExcelImport.bld) setBlindPanels(pendingExcelImport.bld);
+    if (pendingExcelImport.dvh) setDvhInputs(pendingExcelImport.dvh);
+    if (pendingExcelImport.trt) setTreatments(pendingExcelImport.trt);
+    setPendingExcelImport(null);
   };
   const renderTable = () => {
     switch (activeSubTab) {
@@ -786,195 +1011,182 @@ const DatabaseCRUD: React.FC<Props> = ({
             {aluminum
               .filter((p) => filter(p.code) || filter(p.detail))
               .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-black text-sky-800 uppercase"
-                      value={item.code || ""}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? { ...x, code: e.target.value.toUpperCase() }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-bold text-slate-900"
-                      value={item.detail || ""}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? { ...x, detail: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      step="0.001"
-                      className="input-technical font-mono font-black text-slate-900"
-                      value={item.weightPerMeter || 0}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? {
-                                  ...x,
-                                  weightPerMeter:
-                                    parseFloat(e.target.value) || 0,
-                                }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical font-mono font-black text-slate-900"
-                      value={item.barLength || 0}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? {
-                                  ...x,
-                                  barLength: parseFloat(e.target.value) || 0,
-                                }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical font-mono font-black text-sky-600 bg-sky-50/50 rounded-lg px-2"
-                      value={item.thickness || 0}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? {
-                                  ...x,
-                                  thickness: parseFloat(e.target.value) || 0,
-                                }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <div className="flex items-center text-slate-400 font-mono font-bold">
-                      $
+              .map((item) => {
+                const usage = getUsage(usageIndex, "aluminum", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                const ctrlGuard = getProtectedControlProps(
+                  "aluminum",
+                  item.id,
+                  item.code,
+                  item.detail,
+                  "Configuración de perfil",
+                  usage,
+                );
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          className={`input-technical font-black uppercase ${
+                            isLocked ? "text-sky-900 cursor-pointer" : "text-sky-800"
+                          }`}
+                          value={item.code || ""}
+                          {...getProtectedInputProps(
+                            "aluminum",
+                            item.id,
+                            item.code,
+                            item.detail,
+                            "Código del perfil",
+                            usage,
+                          )}
+                          onChange={(e) => {
+                            if (isLocked) return;
+                            setAluminum(
+                              aluminum.map((x) =>
+                                x.id === item.id
+                                  ? { ...x, code: e.target.value.toUpperCase() }
+                                  : x,
+                              ),
+                            );
+                          }}
+                        />
+                      </div>
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-bold text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.detail || ""}
+                        {...getProtectedInputProps(
+                          "aluminum",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Descripción del perfil",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setAluminum(
+                            aluminum.map((x) =>
+                              x.id === item.id
+                                ? { ...x, detail: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
                       <input
                         type="number"
-                        className="bg-transparent w-16 outline-none"
-                        value={item.treatmentCost || 0}
-                        onChange={(e) =>
+                        step="0.001"
+                        className={`input-technical font-mono font-black text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.weightPerMeter || 0}
+                        {...getProtectedInputProps(
+                          "aluminum",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Peso (KG/M)",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setAluminum(
                             aluminum.map((x) =>
                               x.id === item.id
                                 ? {
                                     ...x,
-                                    treatmentCost:
+                                    weightPerMeter:
                                       parseFloat(e.target.value) || 0,
                                   }
                                 : x,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
-                    </div>
-                  </td>
-                  {/* Nuevas columnas para Contravidrios */}
-                  <td className="cell-style text-center">
-                    <input
-                      type="checkbox"
-                      className="w-4 h-4 rounded cursor-pointer accent-sky-600"
-                      checked={item.isGlazingBead || false}
-                      onChange={(e) =>
-                        setAluminum(
-                          aluminum.map((x) =>
-                            x.id === item.id
-                              ? { ...x, isGlazingBead: e.target.checked }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    {item.isGlazingBead && (
-                      <select
-                        className="bg-transparent text-[10px] font-black uppercase outline-none text-sky-600"
-                        value={item.glazingBeadStyle || "Recto"}
-                        onChange={(e) =>
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        type="number"
+                        className={`input-technical font-mono font-black text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.barLength || 0}
+                        {...getProtectedInputProps(
+                          "aluminum",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Largo de barra",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setAluminum(
                             aluminum.map((x) =>
                               x.id === item.id
                                 ? {
                                     ...x,
-                                    glazingBeadStyle: e.target.value as any,
+                                    barLength: parseFloat(e.target.value) || 0,
                                   }
                                 : x,
                             ),
-                          )
-                        }
-                      >
-                        <option value="Recto">Recto</option>
-                        <option value="Curvo">Curvo</option>
-                      </select>
-                    )}
-                  </td>
-                  <td className="cell-style">
-                    {item.isGlazingBead && (
-                      <div className="flex items-center gap-1">
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        type="number"
+                        className={`input-technical font-mono font-black text-sky-600 bg-sky-50/50 rounded-lg px-2 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.thickness || 0}
+                        {...getProtectedInputProps(
+                          "aluminum",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Espesor DB",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setAluminum(
+                            aluminum.map((x) =>
+                              x.id === item.id
+                                ? {
+                                    ...x,
+                                    thickness: parseFloat(e.target.value) || 0,
+                                  }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <div className="flex items-center text-slate-400 font-mono font-bold">
+                        $
                         <input
                           type="number"
-                          className="w-8 bg-slate-100 rounded px-1 text-[9px] font-mono text-center"
-                          placeholder="Min"
-                          value={item.minGlassThickness || 0}
+                          className="bg-transparent w-16 outline-none"
+                          value={item.treatmentCost || 0}
                           onChange={(e) =>
                             setAluminum(
                               aluminum.map((x) =>
                                 x.id === item.id
                                   ? {
                                       ...x,
-                                      minGlassThickness:
-                                        parseFloat(e.target.value) || 0,
-                                    }
-                                  : x,
-                              ),
-                            )
-                          }
-                        />
-                        <span className="text-[8px] text-slate-400">-</span>
-                        <input
-                          type="number"
-                          className="w-8 bg-slate-100 rounded px-1 text-[9px] font-mono text-center"
-                          placeholder="Max"
-                          value={item.maxGlassThickness || 0}
-                          onChange={(e) =>
-                            setAluminum(
-                              aluminum.map((x) =>
-                                x.id === item.id
-                                  ? {
-                                      ...x,
-                                      maxGlassThickness:
+                                      treatmentCost:
                                         parseFloat(e.target.value) || 0,
                                     }
                                   : x,
@@ -983,20 +1195,129 @@ const DatabaseCRUD: React.FC<Props> = ({
                           }
                         />
                       </div>
-                    )}
-                  </td>
-                  <td className="cell-style text-right">
-                    <button
-                      onClick={() =>
-                        setAluminum(aluminum.filter((x) => x.id !== item.id))
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    {/* Nuevas columnas para Contravidrios */}
+                    <td className="cell-style text-center">
+                      <input
+                        type="checkbox"
+                        className="w-4 h-4 rounded cursor-pointer accent-sky-600"
+                        checked={item.isGlazingBead || false}
+                        onClick={(e) => ctrlGuard.guardClick(e)}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setAluminum(
+                            aluminum.map((x) =>
+                              x.id === item.id
+                                ? { ...x, isGlazingBead: e.target.checked }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      {item.isGlazingBead && (
+                        <select
+                          className="bg-transparent text-[10px] font-black uppercase outline-none text-sky-600"
+                          value={item.glazingBeadStyle || "Recto"}
+                          onMouseDown={(e) => ctrlGuard.guardClick(e)}
+                          onKeyDown={(e) => ctrlGuard.guardKeyDown(e)}
+                          onChange={(e) => {
+                            if (isLocked) return;
+                            setAluminum(
+                              aluminum.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      glazingBeadStyle: e.target.value as any,
+                                    }
+                                  : x,
+                              ),
+                            );
+                          }}
+                        >
+                          <option value="Recto">Recto</option>
+                          <option value="Curvo">Curvo</option>
+                        </select>
+                      )}
+                    </td>
+                    <td className="cell-style">
+                      {item.isGlazingBead && (
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            className="w-8 bg-slate-100 rounded px-1 text-[9px] font-mono text-center"
+                            placeholder="Min"
+                            value={item.minGlassThickness || 0}
+                            {...getProtectedInputProps(
+                              "aluminum",
+                              item.id,
+                              item.code,
+                              item.detail,
+                              "Vidrio mínimo de contravidrio",
+                              usage,
+                            )}
+                            onChange={(e) => {
+                              if (isLocked) return;
+                              setAluminum(
+                                aluminum.map((x) =>
+                                  x.id === item.id
+                                    ? {
+                                        ...x,
+                                        minGlassThickness:
+                                          parseFloat(e.target.value) || 0,
+                                      }
+                                    : x,
+                                ),
+                              );
+                            }}
+                          />
+                          <span className="text-[8px] text-slate-400">-</span>
+                          <input
+                            type="number"
+                            className="w-8 bg-slate-100 rounded px-1 text-[9px] font-mono text-center"
+                            placeholder="Max"
+                            value={item.maxGlassThickness || 0}
+                            {...getProtectedInputProps(
+                              "aluminum",
+                              item.id,
+                              item.code,
+                              item.detail,
+                              "Vidrio máximo de contravidrio",
+                              usage,
+                            )}
+                            onChange={(e) => {
+                              if (isLocked) return;
+                              setAluminum(
+                                aluminum.map((x) =>
+                                  x.id === item.id
+                                    ? {
+                                        ...x,
+                                        maxGlassThickness:
+                                          parseFloat(e.target.value) || 0,
+                                      }
+                                    : x,
+                                ),
+                              );
+                            }}
+                          />
+                        </div>
+                      )}
+                    </td>
+                    <td className="cell-style text-right">
+                      {renderUsageAndDeleteCell(
+                        "aluminum",
+                        item.id,
+                        item.code,
+                        item.detail,
+                        usage,
+                        () => setAluminum(aluminum.filter((x) => x.id !== item.id)),
+                        14,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       case "glasses":
@@ -1017,139 +1338,212 @@ const DatabaseCRUD: React.FC<Props> = ({
             {glasses
               .filter((g) => filter(g.detail) || filter(g.code))
               .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-black text-sky-800"
-                      value={item.code || ""}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? { ...x, code: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-bold text-slate-900"
-                      value={item.detail || ""}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? { ...x, detail: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical w-16 font-mono font-bold text-sky-600 bg-sky-50/50 rounded-lg px-2"
-                      value={item.thickness || ""}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? {
-                                  ...x,
-                                  thickness: parseFloat(e.target.value) || 0,
-                                }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical w-16 font-mono font-bold"
-                      value={item.width || 0}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? { ...x, width: parseInt(e.target.value) || 0 }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical w-16 font-mono font-bold"
-                      value={item.height || 0}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? { ...x, height: parseInt(e.target.value) || 0 }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <div className="flex items-center text-green-800 font-mono font-black">
-                      $
+              .map((item) => {
+                const usage = getUsage(usageIndex, "glasses", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                const ctrlGuard = getProtectedControlProps(
+                  "glasses",
+                  item.id,
+                  item.code,
+                  item.detail,
+                  "Espejo / Vidrio",
+                  usage,
+                );
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-black text-sky-800 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.code || ""}
+                        {...getProtectedInputProps(
+                          "glasses",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Código de vidrio",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setGlasses(
+                            glasses.map((x) =>
+                              x.id === item.id
+                                ? { ...x, code: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-bold text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.detail || ""}
+                        {...getProtectedInputProps(
+                          "glasses",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Descripción de vidrio",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setGlasses(
+                            glasses.map((x) =>
+                              x.id === item.id
+                                ? { ...x, detail: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
                       <input
                         type="number"
-                        className="bg-transparent w-20 outline-none"
-                        value={item.pricePerM2 || 0}
-                        onChange={(e) =>
+                        className={`input-technical w-16 font-mono font-bold text-sky-600 bg-sky-50/50 rounded-lg px-2 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.thickness || ""}
+                        {...getProtectedInputProps(
+                          "glasses",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Espesor (mm)",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setGlasses(
                             glasses.map((x) =>
                               x.id === item.id
                                 ? {
                                     ...x,
-                                    pricePerM2: parseFloat(e.target.value) || 0,
+                                    thickness: parseFloat(e.target.value) || 0,
                                   }
                                 : x,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
-                    </div>
-                  </td>
-                  <td className="cell-style text-center">
-                    <input
-                      type="checkbox"
-                      className="w-4 h-4 rounded cursor-pointer"
-                      checked={item.isMirror || false}
-                      onChange={(e) =>
-                        setGlasses(
-                          glasses.map((x) =>
-                            x.id === item.id
-                              ? { ...x, isMirror: e.target.checked }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style text-right">
-                    <button
-                      onClick={() =>
-                        setGlasses(glasses.filter((x) => x.id !== item.id))
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        type="number"
+                        className={`input-technical w-16 font-mono font-bold ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.width || 0}
+                        {...getProtectedInputProps(
+                          "glasses",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Ancho (mm)",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setGlasses(
+                            glasses.map((x) =>
+                              x.id === item.id
+                                ? { ...x, width: parseInt(e.target.value) || 0 }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        type="number"
+                        className={`input-technical w-16 font-mono font-bold ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.height || 0}
+                        {...getProtectedInputProps(
+                          "glasses",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Alto (mm)",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setGlasses(
+                            glasses.map((x) =>
+                              x.id === item.id
+                                ? { ...x, height: parseInt(e.target.value) || 0 }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <div className="flex items-center text-green-800 font-mono font-black">
+                        $
+                        <input
+                          type="number"
+                          className="bg-transparent w-20 outline-none"
+                          value={item.pricePerM2 || 0}
+                          onChange={(e) =>
+                            setGlasses(
+                              glasses.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      pricePerM2: parseFloat(e.target.value) || 0,
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    </td>
+                    <td className="cell-style text-center">
+                      <input
+                        type="checkbox"
+                        className="w-4 h-4 rounded cursor-pointer"
+                        checked={item.isMirror || false}
+                        onClick={(e) => ctrlGuard.guardClick(e)}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setGlasses(
+                            glasses.map((x) =>
+                              x.id === item.id
+                                ? { ...x, isMirror: e.target.checked }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style text-right">
+                      {renderUsageAndDeleteCell(
+                        "glasses",
+                        item.id,
+                        item.code,
+                        item.detail,
+                        usage,
+                        () => setGlasses(glasses.filter((x) => x.id !== item.id)),
+                        14,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       case "accessories":
@@ -1161,74 +1555,105 @@ const DatabaseCRUD: React.FC<Props> = ({
             {accessories
               .filter((a) => filter(a.detail) || filter(a.code))
               .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style w-40">
-                    <input
-                      className="input-technical font-black text-sky-800 uppercase"
-                      value={item.code || ""}
-                      onChange={(e) =>
-                        setAccessories(
-                          accessories.map((x) =>
-                            x.id === item.id
-                              ? { ...x, code: e.target.value.toUpperCase() }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-bold text-slate-900"
-                      value={item.detail || ""}
-                      onChange={(e) =>
-                        setAccessories(
-                          accessories.map((x) =>
-                            x.id === item.id
-                              ? { ...x, detail: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style w-40">
-                    <div className="flex items-center text-green-800 font-mono font-black bg-green-50/30 px-3 py-1.5 rounded-xl border border-green-100">
-                      $
+              .map((item) => {
+                const usage = getUsage(usageIndex, "accessories", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style w-40">
                       <input
-                        type="number"
-                        className="bg-transparent w-full outline-none ml-1"
-                        value={item.unitPrice || 0}
-                        onChange={(e) =>
+                        className={`input-technical font-black text-sky-800 uppercase ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.code || ""}
+                        {...getProtectedInputProps(
+                          "accessories",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Código de accesorio",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setAccessories(
                             accessories.map((x) =>
                               x.id === item.id
-                                ? {
-                                    ...x,
-                                    unitPrice: parseFloat(e.target.value) || 0,
-                                  }
+                                ? { ...x, code: e.target.value.toUpperCase() }
                                 : x,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
-                    </div>
-                  </td>
-                  <td className="cell-style w-20 text-right">
-                    <button
-                      onClick={() =>
-                        setAccessories(
-                          accessories.filter((x) => x.id !== item.id),
-                        )
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-bold text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.detail || ""}
+                        {...getProtectedInputProps(
+                          "accessories",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Descripción de accesorio",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setAccessories(
+                            accessories.map((x) =>
+                              x.id === item.id
+                                ? { ...x, detail: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style w-40">
+                      <div className="flex items-center text-green-800 font-mono font-black bg-green-50/30 px-3 py-1.5 rounded-xl border border-green-100">
+                        $
+                        <input
+                          type="number"
+                          className="bg-transparent w-full outline-none ml-1"
+                          value={item.unitPrice || 0}
+                          onChange={(e) =>
+                            setAccessories(
+                              accessories.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      unitPrice: parseFloat(e.target.value) || 0,
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    </td>
+                    <td className="cell-style w-32 text-right">
+                      {renderUsageAndDeleteCell(
+                        "accessories",
+                        item.id,
+                        item.code,
+                        item.detail,
+                        usage,
+                        () =>
+                          setAccessories(
+                            accessories.filter((x) => x.id !== item.id),
+                          ),
+                        16,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       case "dvh":
@@ -1246,97 +1671,138 @@ const DatabaseCRUD: React.FC<Props> = ({
             {dvhInputs
               .filter((i) => filter(i.detail) || filter(i.type))
               .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style">
-                    <select
-                      className="bg-transparent outline-none font-black text-sky-800 uppercase text-[10px]"
-                      value={item.type === "Camara" ? "Cámara" : item.type}
-                      onChange={(e) =>
-                        setDvhInputs(
-                          dvhInputs.map((x) =>
-                            x.id === item.id
-                              ? { ...x, type: e.target.value as any }
-                              : x,
-                          ),
-                        )
-                      }
-                    >
-                      <option value="Cámara">Cámara</option>
-                      <option value="Butilo">Butilo</option>
-                      <option value="Sales">Sales</option>
-                      <option value="Escuadras">Escuadras</option>
-                    </select>
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-bold text-slate-900"
-                      value={item.detail || ""}
-                      onChange={(e) =>
-                        setDvhInputs(
-                          dvhInputs.map((x) =>
-                            x.id === item.id
-                              ? { ...x, detail: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="number"
-                      className="input-technical w-16 font-mono font-bold text-sky-600 bg-sky-50/50 rounded-lg px-2 disabled:opacity-50"
-                      value={item.thickness || ""}
-                      onChange={(e) =>
-                        setDvhInputs(
-                          dvhInputs.map((x) =>
-                            x.id === item.id
-                              ? {
-                                  ...x,
-                                  thickness: parseFloat(e.target.value) || 0,
-                                }
-                              : x,
-                          ),
-                        )
-                      }
-                      disabled={item.type !== "Cámara"}
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <div className="flex items-center text-green-800 font-mono font-black">
-                      $
+              .map((item) => {
+                const usage = getUsage(usageIndex, "dvh", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                const ctrlGuard = getProtectedControlProps(
+                  "dvh",
+                  item.id,
+                  item.type,
+                  item.detail,
+                  "Tipo de insumo DVH",
+                  usage,
+                );
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style">
+                      <select
+                        className="bg-transparent outline-none font-black text-sky-800 uppercase text-[10px]"
+                        value={item.type === "Camara" ? "Cámara" : item.type}
+                        onMouseDown={(e) => ctrlGuard.guardClick(e)}
+                        onKeyDown={(e) => ctrlGuard.guardKeyDown(e)}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setDvhInputs(
+                            dvhInputs.map((x) =>
+                              x.id === item.id
+                                ? { ...x, type: e.target.value as any }
+                                : x,
+                            ),
+                          );
+                        }}
+                      >
+                        <option value="Cámara">Cámara</option>
+                        <option value="Butilo">Butilo</option>
+                        <option value="Sales">Sales</option>
+                        <option value="Escuadras">Escuadras</option>
+                      </select>
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-bold text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.detail || ""}
+                        {...getProtectedInputProps(
+                          "dvh",
+                          item.id,
+                          item.type,
+                          item.detail,
+                          "Descripción insumo DVH",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setDvhInputs(
+                            dvhInputs.map((x) =>
+                              x.id === item.id
+                                ? { ...x, detail: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
                       <input
                         type="number"
-                        className="bg-transparent w-20 outline-none"
-                        value={item.cost || 0}
-                        onChange={(e) =>
+                        className={`input-technical w-16 font-mono font-bold text-sky-600 bg-sky-50/50 rounded-lg px-2 disabled:opacity-50 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.thickness || ""}
+                        {...getProtectedInputProps(
+                          "dvh",
+                          item.id,
+                          item.type,
+                          item.detail,
+                          "Espesor cámara DVH",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setDvhInputs(
                             dvhInputs.map((x) =>
                               x.id === item.id
                                 ? {
                                     ...x,
-                                    cost: parseFloat(e.target.value) || 0,
+                                    thickness: parseFloat(e.target.value) || 0,
                                   }
                                 : x,
                             ),
-                          )
-                        }
+                          );
+                        }}
+                        disabled={item.type !== "Cámara"}
                       />
-                    </div>
-                  </td>
-                  <td className="cell-style text-right">
-                    <button
-                      onClick={() =>
-                        setDvhInputs(dvhInputs.filter((x) => x.id !== item.id))
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="cell-style">
+                      <div className="flex items-center text-green-800 font-mono font-black">
+                        $
+                        <input
+                          type="number"
+                          className="bg-transparent w-20 outline-none"
+                          value={item.cost || 0}
+                          onChange={(e) =>
+                            setDvhInputs(
+                              dvhInputs.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      cost: parseFloat(e.target.value) || 0,
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    </td>
+                    <td className="cell-style text-right">
+                      {renderUsageAndDeleteCell(
+                        "dvh",
+                        item.id,
+                        item.type,
+                        item.detail,
+                        usage,
+                        () => setDvhInputs(dvhInputs.filter((x) => x.id !== item.id)),
+                        14,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       case "treatments":
@@ -1354,90 +1820,131 @@ const DatabaseCRUD: React.FC<Props> = ({
             {treatments
               .filter((t) => filter(t.name))
               .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-black text-slate-900"
-                      value={item.name || ""}
-                      onChange={(e) =>
-                        setTreatments(
-                          treatments.map((x) =>
-                            x.id === item.id
-                              ? { ...x, name: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <div className="flex items-center text-green-800 font-mono font-black">
-                      $
+              .map((item) => {
+                const usage = getUsage(usageIndex, "treatments", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                const ctrlGuard = getProtectedControlProps(
+                  "treatments",
+                  item.id,
+                  item.name,
+                  "Tratamiento / Color",
+                  "Color de acabado",
+                  usage,
+                );
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style">
                       <input
-                        type="number"
-                        className="bg-transparent w-24 outline-none"
-                        value={item.pricePerKg || 0}
-                        onChange={(e) =>
+                        className={`input-technical font-black text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.name || ""}
+                        {...getProtectedInputProps(
+                          "treatments",
+                          item.id,
+                          item.name,
+                          "Tratamiento / Color",
+                          "Nombre del acabado",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setTreatments(
                             treatments.map((x) =>
                               x.id === item.id
-                                ? {
-                                    ...x,
-                                    pricePerKg: parseFloat(e.target.value) || 0,
-                                  }
+                                ? { ...x, name: e.target.value }
                                 : x,
                             ),
-                          )
-                        }
+                          );
+                        }}
                       />
-                    </div>
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-mono text-[10px]"
-                      value={item.hexColor || ""}
-                      onChange={(e) =>
-                        setTreatments(
-                          treatments.map((x) =>
-                            x.id === item.id
-                              ? { ...x, hexColor: e.target.value }
-                              : x,
+                    </td>
+                    <td className="cell-style">
+                      <div className="flex items-center text-green-800 font-mono font-black">
+                        $
+                        <input
+                          type="number"
+                          className="bg-transparent w-24 outline-none"
+                          value={item.pricePerKg || 0}
+                          onChange={(e) =>
+                            setTreatments(
+                              treatments.map((x) =>
+                                x.id === item.id
+                                  ? {
+                                      ...x,
+                                      pricePerKg: parseFloat(e.target.value) || 0,
+                                    }
+                                  : x,
+                              ),
+                            )
+                          }
+                        />
+                      </div>
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-mono text-[10px] ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.hexColor || ""}
+                        {...getProtectedInputProps(
+                          "treatments",
+                          item.id,
+                          item.name,
+                          "Tratamiento / Color",
+                          "Código HEX",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setTreatments(
+                            treatments.map((x) =>
+                              x.id === item.id
+                                ? { ...x, hexColor: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        type="color"
+                        className="w-10 h-10 rounded-xl border-none cursor-pointer shadow-sm"
+                        value={item.hexColor || "#000000"}
+                        onClick={(e) => ctrlGuard.guardClick(e)}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setTreatments(
+                            treatments.map((x) =>
+                              x.id === item.id
+                                ? { ...x, hexColor: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style text-right">
+                      {renderUsageAndDeleteCell(
+                        "treatments",
+                        item.id,
+                        item.name,
+                        "Acabado superficial",
+                        usage,
+                        () =>
+                          setTreatments(
+                            treatments.filter((x) => x.id !== item.id),
                           ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      type="color"
-                      className="w-10 h-10 rounded-xl border-none cursor-pointer shadow-sm"
-                      value={item.hexColor || "#000000"}
-                      onChange={(e) =>
-                        setTreatments(
-                          treatments.map((x) =>
-                            x.id === item.id
-                              ? { ...x, hexColor: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style text-right">
-                    <button
-                      onClick={() =>
-                        setTreatments(
-                          treatments.filter((x) => x.id !== item.id),
-                        )
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                        14,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       case "blindPanels":
@@ -1457,124 +1964,188 @@ const DatabaseCRUD: React.FC<Props> = ({
             {blindPanels
               .filter((b) => filter(b.detail) || filter(b.code))
               .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => (
-                <tr key={item.id} className="row-style group">
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-black text-sky-800 uppercase"
-                      value={item.code || ""}
-                      onChange={(e) =>
-                        setBlindPanels(
-                          blindPanels.map((x) =>
-                            x.id === item.id
-                              ? { ...x, code: e.target.value.toUpperCase() }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <input
-                      className="input-technical font-bold text-slate-900"
-                      value={item.detail || ""}
-                      onChange={(e) =>
-                        setBlindPanels(
-                          blindPanels.map((x) =>
-                            x.id === item.id
-                              ? { ...x, detail: e.target.value }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style text-green-800 font-mono font-black">
-                    $
-                    <input
-                      type="number"
-                      className="bg-transparent w-16 outline-none"
-                      value={item.price || 0}
-                      onChange={(e) =>
-                        setBlindPanels(
-                          blindPanels.map((x) =>
-                            x.id === item.id
-                              ? { ...x, price: parseFloat(e.target.value) || 0 }
-                              : x,
-                          ),
-                        )
-                      }
-                    />
-                  </td>
-                  <td className="cell-style">
-                    <select
-                      className="bg-transparent text-[10px] font-black text-slate-900 outline-none"
-                      value={item.unit}
-                      onChange={(e) =>
-                        setBlindPanels(
-                          blindPanels.map((x) =>
-                            x.id === item.id
-                              ? { ...x, unit: e.target.value as any }
-                              : x,
-                          ),
-                        )
-                      }
-                    >
-                      <option value="m2">M2</option>
-                      <option value="ml">ML</option>
-                    </select>
-                  </td>
-                  <td className="cell-style">
-                    {item.unit === "ml" && (
+              .map((item) => {
+                const usage = getUsage(usageIndex, "blindPanels", item.id);
+                const isLocked = usage.inUse && !unlockedRowIds[item.id];
+                const ctrlGuard = getProtectedControlProps(
+                  "blindPanels",
+                  item.id,
+                  item.code,
+                  item.detail,
+                  "Unidad de cómputo",
+                  usage,
+                );
+                return (
+                  <tr
+                    key={item.id}
+                    className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
+                  >
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-black text-sky-800 uppercase ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.code || ""}
+                        {...getProtectedInputProps(
+                          "blindPanels",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Código de panel",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setBlindPanels(
+                            blindPanels.map((x) =>
+                              x.id === item.id
+                                ? { ...x, code: e.target.value.toUpperCase() }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style">
+                      <input
+                        className={`input-technical font-bold text-slate-900 ${
+                          isLocked ? "cursor-pointer" : ""
+                        }`}
+                        value={item.detail || ""}
+                        {...getProtectedInputProps(
+                          "blindPanels",
+                          item.id,
+                          item.code,
+                          item.detail,
+                          "Descripción de panel",
+                          usage,
+                        )}
+                        onChange={(e) => {
+                          if (isLocked) return;
+                          setBlindPanels(
+                            blindPanels.map((x) =>
+                              x.id === item.id
+                                ? { ...x, detail: e.target.value }
+                                : x,
+                            ),
+                          );
+                        }}
+                      />
+                    </td>
+                    <td className="cell-style text-green-800 font-mono font-black">
+                      $
                       <input
                         type="number"
-                        step="0.01"
-                        className="input-technical font-mono text-[10px] w-16"
-                        value={item.weightPerMeter || 0}
+                        className="bg-transparent w-16 outline-none"
+                        value={item.price || 0}
                         onChange={(e) =>
                           setBlindPanels(
                             blindPanels.map((x) =>
                               x.id === item.id
-                                ? { ...x, weightPerMeter: parseFloat(e.target.value) || 0 }
+                                ? { ...x, price: parseFloat(e.target.value) || 0 }
                                 : x,
                             ),
                           )
                         }
                       />
-                    )}
-                  </td>
-                  <td className="cell-style">
-                    {item.unit === "ml" && (
-                      <input
-                        type="number"
-                        className="input-technical font-mono text-[10px] w-14"
-                        value={item.barLength || 0}
-                        onChange={(e) =>
+                    </td>
+                    <td className="cell-style">
+                      <select
+                        className="bg-transparent text-[10px] font-black text-slate-900 outline-none"
+                        value={item.unit}
+                        onMouseDown={(e) => ctrlGuard.guardClick(e)}
+                        onKeyDown={(e) => ctrlGuard.guardKeyDown(e)}
+                        onChange={(e) => {
+                          if (isLocked) return;
                           setBlindPanels(
                             blindPanels.map((x) =>
                               x.id === item.id
-                                ? { ...x, barLength: parseFloat(e.target.value) || 0 }
+                                ? { ...x, unit: e.target.value as any }
                                 : x,
                             ),
-                          )
-                        }
-                      />
-                    )}
-                  </td>
-                  <td className="cell-style text-right">
-                    <button
-                      onClick={() =>
-                        setBlindPanels(
-                          blindPanels.filter((x) => x.id !== item.id),
-                        )
-                      }
-                      className="btn-delete"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </td>
-                </tr>
-              ))}
+                          );
+                        }}
+                      >
+                        <option value="m2">M2</option>
+                        <option value="ml">ML</option>
+                      </select>
+                    </td>
+                    <td className="cell-style">
+                      {item.unit === "ml" && (
+                        <input
+                          type="number"
+                          step="0.01"
+                          className={`input-technical font-mono text-[10px] w-16 ${
+                            isLocked ? "cursor-pointer" : ""
+                          }`}
+                          value={item.weightPerMeter || 0}
+                          {...getProtectedInputProps(
+                            "blindPanels",
+                            item.id,
+                            item.code,
+                            item.detail,
+                            "Peso (Kg/ml)",
+                            usage,
+                          )}
+                          onChange={(e) => {
+                            if (isLocked) return;
+                            setBlindPanels(
+                              blindPanels.map((x) =>
+                                x.id === item.id
+                                  ? { ...x, weightPerMeter: parseFloat(e.target.value) || 0 }
+                                  : x,
+                              ),
+                            );
+                          }}
+                        />
+                      )}
+                    </td>
+                    <td className="cell-style">
+                      {item.unit === "ml" && (
+                        <input
+                          type="number"
+                          className={`input-technical font-mono text-[10px] w-14 ${
+                            isLocked ? "cursor-pointer" : ""
+                          }`}
+                          value={item.barLength || 0}
+                          {...getProtectedInputProps(
+                            "blindPanels",
+                            item.id,
+                            item.code,
+                            item.detail,
+                            "Largo de barra",
+                            usage,
+                          )}
+                          onChange={(e) => {
+                            if (isLocked) return;
+                            setBlindPanels(
+                              blindPanels.map((x) =>
+                                x.id === item.id
+                                  ? { ...x, barLength: parseFloat(e.target.value) || 0 }
+                                  : x,
+                              ),
+                            );
+                          }}
+                        />
+                      )}
+                    </td>
+                    <td className="cell-style text-right">
+                      {renderUsageAndDeleteCell(
+                        "blindPanels",
+                        item.id,
+                        item.code,
+                        item.detail,
+                        usage,
+                        () =>
+                          setBlindPanels(
+                            blindPanels.filter((x) => x.id !== item.id),
+                          ),
+                        14,
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
           </TableWrapper>
         );
       default:
@@ -1814,8 +2385,16 @@ const DatabaseCRUD: React.FC<Props> = ({
                 JSON limpio.
                 <br />
                 NO afectará a La Nube a menos que presiones "Guardar Catálogo
-                Oficial" después.
+                Actual" después.
               </p>
+              {(recipes.length > 0 || quotes.length > 0) && (
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-left flex items-start gap-2.5">
+                  <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                  <p className="text-xs text-amber-800 font-bold leading-relaxed">
+                    PRECAUCIÓN: Actualmente tenés {recipes.length} receta(s) y {quotes.length} presupuesto(s). Limpiar la base dejará sin perfiles ni accesorios a todas las recetas existentes.
+                  </p>
+                </div>
+              )}
             </div>
             <div className="p-4 bg-slate-50 flex items-center gap-3 justify-end border-t border-slate-100 ">
               <button
@@ -2539,6 +3118,310 @@ const DatabaseCRUD: React.FC<Props> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE PRECAUCIÓN AL INTENTAR MODIFICAR UN MATERIAL ASIGNADO */}
+      {precautionEditModal && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center z-[120] p-4">
+          <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-lg overflow-hidden border-2 border-amber-400 animate-in zoom-in-95 duration-150">
+            <div className="p-6 border-b border-amber-100 bg-amber-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-amber-500 text-white flex items-center justify-center shadow-md shrink-0">
+                  <AlertTriangle size={22} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-amber-950 uppercase tracking-widest">
+                    Precaución
+                  </h3>
+                  <p className="text-[10px] font-bold text-amber-700 uppercase tracking-wider mt-0.5">
+                    Material asignado a recetas o presupuestos
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPrecautionEditModal(null)}
+                className="p-2 rounded-xl text-amber-700/70 hover:text-amber-950 hover:bg-amber-100 transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl">
+                <p className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Campo seleccionado: {precautionEditModal.fieldLabel}
+                </p>
+                <p className="text-xs font-black text-slate-900 uppercase mt-1">
+                  {precautionEditModal.codeOrName}{" "}
+                  {precautionEditModal.detail ? `— ${precautionEditModal.detail}` : ""}
+                </p>
+              </div>
+
+              <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                Este material no puede cambiarse de modo automático porque ya está vinculado. Si editás su código, descripción o medidas técnicas para reemplazarlo por otro,{" "}
+                <strong className="text-slate-900">
+                  todas las recetas y presupuestos que lo usan se modificarán automáticamente
+                </strong>{" "}
+                y pueden generarse errores de cálculo o despiece.
+              </p>
+
+              {precautionEditModal.usage.recipeNames.length > 0 && (
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-1.5">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-amber-900">
+                    Asignado en {precautionEditModal.usage.recipeNames.length}{" "}
+                    {precautionEditModal.usage.recipeNames.length === 1 ? "receta" : "recetas"}:
+                  </p>
+                  <ul className="max-h-28 overflow-y-auto space-y-1 text-[11px] font-bold text-amber-950 list-disc pl-4">
+                    {precautionEditModal.usage.recipeNames.map((name, i) => (
+                      <li key={i}>{name}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {precautionEditModal.usage.quoteRefs.length > 0 && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                    Usado en {precautionEditModal.usage.quoteRefs.length}{" "}
+                    {precautionEditModal.usage.quoteRefs.length === 1 ? "presupuesto" : "presupuestos"}:
+                  </p>
+                  <ul className="max-h-24 overflow-y-auto space-y-1 text-[11px] font-bold text-slate-700 list-disc pl-4">
+                    {precautionEditModal.usage.quoteRefs.map((q, i) => (
+                      <li key={i}>{q}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <p className="text-[11px] text-sky-700 font-bold bg-sky-50 border border-sky-100 rounded-xl p-3">
+                Consejo: si querés incorporar un material diferente, crealo como un registro nuevo con el botón Agregar. Los precios sí pueden actualizarse sin desbloquear.
+              </p>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPrecautionEditModal(null)}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white font-black text-[10px] uppercase tracking-widest text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                Cancelar (Mantener Protegido)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = precautionEditModal.id;
+                  setUnlockedRowIds((prev) => ({ ...prev, [targetId]: true }));
+                  setPrecautionEditModal(null);
+                }}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-[10px] uppercase tracking-widest shadow-lg shadow-amber-500/20 transition-all"
+              >
+                Entiendo, Habilitar Edición
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE BLOQUEO / CONFIRMACIÓN DE ELIMINACIÓN */}
+      {deleteProtectionModal && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center z-[120] p-4">
+          <div
+            className={`bg-white rounded-[2rem] shadow-2xl w-full max-w-lg overflow-hidden border-2 animate-in zoom-in-95 duration-150 ${
+              deleteProtectionModal.usage.inRecipes
+                ? "border-rose-400"
+                : deleteProtectionModal.usage.inQuotes
+                  ? "border-amber-400"
+                  : "border-slate-200"
+            }`}
+          >
+            <div
+              className={`p-6 border-b flex items-center justify-between gap-3 ${
+                deleteProtectionModal.usage.inRecipes
+                  ? "bg-rose-50 border-rose-100"
+                  : deleteProtectionModal.usage.inQuotes
+                    ? "bg-amber-50 border-amber-100"
+                    : "bg-slate-50 border-slate-100"
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <div
+                  className={`w-11 h-11 rounded-2xl text-white flex items-center justify-center shadow-md shrink-0 ${
+                    deleteProtectionModal.usage.inRecipes
+                      ? "bg-rose-600"
+                      : deleteProtectionModal.usage.inQuotes
+                        ? "bg-amber-500"
+                        : "bg-slate-800"
+                  }`}
+                >
+                  {deleteProtectionModal.usage.inRecipes ? (
+                    <ShieldAlert size={22} />
+                  ) : (
+                    <AlertTriangle size={22} />
+                  )}
+                </div>
+                <div>
+                  <h3
+                    className={`text-sm font-black uppercase tracking-widest ${
+                      deleteProtectionModal.usage.inRecipes
+                        ? "text-rose-900"
+                        : deleteProtectionModal.usage.inQuotes
+                          ? "text-amber-950"
+                          : "text-slate-900"
+                    }`}
+                  >
+                    {deleteProtectionModal.usage.inRecipes
+                      ? "No se puede eliminar"
+                      : deleteProtectionModal.usage.inQuotes
+                        ? "Precaución — Usado en Presupuestos"
+                        : "Confirmar Eliminación"}
+                  </h3>
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mt-0.5">
+                    {deleteProtectionModal.codeOrName}{" "}
+                    {deleteProtectionModal.detail
+                      ? `— ${deleteProtectionModal.detail}`
+                      : ""}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeleteProtectionModal(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-white/60 transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              {deleteProtectionModal.usage.inRecipes ? (
+                <>
+                  <p className="text-xs text-slate-700 font-medium leading-relaxed">
+                    Este material está asignado a una o más recetas y{" "}
+                    <strong className="text-rose-700">
+                      no puede borrarse automáticamente
+                    </strong>{" "}
+                    para evitar errores en despieces, cálculos de peso, presupuestos y PDFs de taller.
+                  </p>
+                  <div className="bg-rose-50/70 border border-rose-200 rounded-xl p-3.5 space-y-1.5">
+                    <p className="text-[10px] font-black uppercase tracking-wider text-rose-800">
+                      Recetas vinculadas ({deleteProtectionModal.usage.recipeNames.length}):
+                    </p>
+                    <ul className="max-h-32 overflow-y-auto space-y-1 text-[11px] font-bold text-rose-950 list-disc pl-4">
+                      {deleteProtectionModal.usage.recipeNames.map((name, i) => (
+                        <li key={i}>{name}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <p className="text-[11px] text-slate-500 font-bold">
+                    Si realmente necesitás eliminarlo, primero quitalo o reemplazalo dentro de cada receta en Sistemas Maestros.
+                  </p>
+                </>
+              ) : deleteProtectionModal.usage.inQuotes ? (
+                <>
+                  <p className="text-xs text-slate-700 font-medium leading-relaxed">
+                    No está asignado a ninguna receta, pero figura en{" "}
+                    <strong>{deleteProtectionModal.usage.quoteRefs.length}</strong>{" "}
+                    presupuesto(s) guardado(s). Si lo eliminás, esos presupuestos pueden perder la referencia de su descripción o código al recalcularse.
+                  </p>
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-1.5">
+                    <ul className="max-h-28 overflow-y-auto space-y-1 text-[11px] font-bold text-amber-950 list-disc pl-4">
+                      {deleteProtectionModal.usage.quoteRefs.map((q, i) => (
+                        <li key={i}>{q}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </>
+              ) : (
+                <p className="text-xs text-slate-600 font-medium leading-relaxed">
+                  ¿Querés eliminar permanentemente{" "}
+                  <strong className="text-slate-900">
+                    {deleteProtectionModal.codeOrName}
+                  </strong>
+                  ? Este elemento no figura asignado en ninguna receta ni presupuesto actual.
+                </p>
+              )}
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3">
+              {deleteProtectionModal.usage.inRecipes ? (
+                <button
+                  type="button"
+                  onClick={() => setDeleteProtectionModal(null)}
+                  className="px-6 py-2.5 rounded-xl bg-slate-900 text-white font-black text-[10px] uppercase tracking-widest hover:bg-slate-800 transition-colors"
+                >
+                  Entendido
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteProtectionModal(null)}
+                    className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white font-black text-[10px] uppercase tracking-widest text-slate-600 hover:bg-slate-100 transition-colors"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      deleteProtectionModal.onConfirmDelete();
+                      setDeleteProtectionModal(null);
+                    }}
+                    className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-black text-[10px] uppercase tracking-widest shadow-lg shadow-rose-500/20 transition-all"
+                  >
+                    Sí, Eliminar
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE PRECAUCIÓN PARA IMPORTACIÓN MASIVA DESDE EXCEL */}
+      {pendingExcelImport && (
+        <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-sm flex items-center justify-center z-[120] p-4">
+          <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-lg overflow-hidden border-2 border-amber-400 animate-in zoom-in-95 duration-150">
+            <div className="p-6 border-b border-amber-100 bg-amber-50 flex items-center gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-amber-500 text-white flex items-center justify-center shadow-md shrink-0">
+                <AlertTriangle size={22} />
+              </div>
+              <div>
+                <h3 className="text-sm font-black text-amber-950 uppercase tracking-widest">
+                  Precaución — Importación Excel
+                </h3>
+                <p className="text-[10px] font-bold text-amber-700 uppercase tracking-wider mt-0.5">
+                  Reemplazo masivo con recetas activas
+                </p>
+              </div>
+            </div>
+            <div className="p-6 space-y-3 text-xs text-slate-600 font-medium leading-relaxed">
+              <p>
+                Tenés <strong>{recipes.length} receta(s)</strong> y{" "}
+                <strong>{quotes.length} presupuesto(s)</strong> cargados en el sistema.
+              </p>
+              <p>
+                Importar hojas completas desde Excel reemplaza la lista actual y, si el archivo no conserva los mismos identificadores internos, puede romper los vínculos con tus recetas existentes.
+              </p>
+            </div>
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingExcelImport(null)}
+                className="px-5 py-2.5 rounded-xl border border-slate-200 bg-white font-black text-[10px] uppercase tracking-widest text-slate-600 hover:bg-slate-100 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={applyPendingExcelImport}
+                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-[10px] uppercase tracking-widest shadow-lg shadow-amber-500/20 transition-all"
+              >
+                Entiendo, Aplicar Excel
+              </button>
+            </div>
           </div>
         </div>
       )}

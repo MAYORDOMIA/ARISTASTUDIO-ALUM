@@ -22,7 +22,10 @@ export interface ParsedProfileEntry {
   section: "frame_leaf" | "tapajuntas";
   axis: "W" | "H";
   role: NonNullable<RecipeProfile["role"]>;
+  alternative?: "A" | "B";
   formula: string;
+  includeByDefault?: boolean;
+  variableNote?: string;
   matchedProfileId?: string;
 }
 
@@ -39,7 +42,10 @@ export interface ParsedAccessoryEntry {
   matchedAccessoryId?: string;
 }
 
+export type ReportParsingMode = "auto" | "production_report" | "catalog_cut_sheet";
+
 export interface ParsedProductionReport {
+  sourceFormat?: "production_report" | "catalog_cut_sheet";
   itemCode: string;
   name: string;
   line: string;
@@ -61,6 +67,9 @@ export interface ParsedProductionReport {
   glassHeightMm: number;
   glassFormulaW: string;
   glassFormulaH: string;
+  dvhFormulaW?: string;
+  dvhFormulaH?: string;
+  hasCatalogGlass?: boolean;
   profiles: ParsedProfileEntry[];
   accessories: ParsedAccessoryEntry[];
   warnings: string[];
@@ -100,6 +109,84 @@ const extractTagThickness = (tag: string): number => {
   return m ? parseLocalizedNumber(m[1]) : 0;
 };
 
+const normalizeCatalogCode = (rawCode: string): string => {
+  const cleaned = (rawCode || "")
+    .replace(/\(\s*\d+\s*\)/g, "")
+    .trim()
+    .toUpperCase();
+  // Colapsar espacio típico de PDF entre prefijo de letras y número (ej. "ADR 1160" -> "ADR1160")
+  if (/^[A-Z]{1,6}\s+\d+[A-Z0-9./-]*$/.test(cleaned)) {
+    return cleaned.replace(/\s+/g, "");
+  }
+  return cleaned;
+};
+
+const compactCodeKey = (code: string): string =>
+  (code || "")
+    .replace(/\(\s*\d+\s*\)/g, "")
+    .replace(/\s+/g, "")
+    .trim()
+    .toUpperCase();
+
+export const findAluminumByCode = (
+  aluminum: AluminumProfile[],
+  code: string,
+): AluminumProfile | undefined => {
+  const exact = code.trim().toUpperCase();
+  const compact = compactCodeKey(code);
+  return (
+    aluminum.find((a) => a.code.trim().toUpperCase() === exact) ||
+    aluminum.find((a) => compactCodeKey(a.code) === compact)
+  );
+};
+
+export const findAccessoryByCode = (
+  accessories: Accessory[],
+  code: string,
+): Accessory | undefined => {
+  const exact = code.trim().toUpperCase();
+  const compact = compactCodeKey(code);
+  return (
+    accessories.find((a) => a.code.trim().toUpperCase() === exact) ||
+    accessories.find((a) => compactCodeKey(a.code) === compact) ||
+    (code.trim().includes(" ")
+      ? accessories.find((a) => (a.detail || "").trim().toUpperCase() === exact)
+      : undefined)
+  );
+};
+
+const convertCatalogFormulaToWH = (rawExpr: string): string => {
+  let expr = (rawExpr || "")
+    .trim()
+    .replace(/,/g, ".")
+    .replace(/[×xX]/g, "*")
+    .replace(/÷/g, "/");
+
+  // Reemplazar variable A / a por W (Ancho en catálogos Aluar/argentinos)
+  expr = expr.replace(/(^|[^A-Za-z_])[Aa](?=$|[^A-Za-z_])/g, "$1W");
+  // Normalizar h minúscula a H
+  expr = expr.replace(/(^|[^A-Za-z_])h(?=$|[^A-Za-z_])/g, "$1H");
+  // Normalizar w minúscula a W
+  expr = expr.replace(/(^|[^A-Za-z_])w(?=$|[^A-Za-z_])/g, "$1W");
+
+  // Multiplicación implícita: 2W -> 2 * W, 2(W+H) -> 2 * (W+H), )W -> ) * W
+  expr = expr.replace(/(\d)([WH(])/g, "$1 * $2");
+  expr = expr.replace(/(\))([WH\d(])/g, "$1 * $2");
+  expr = expr.replace(/([WH])(\()/g, "$1 * $2");
+
+  // Espaciado limpio de operadores
+  expr = expr
+    .replace(/\s*([+\-*/])\s*/g, " $1 ")
+    .replace(/\(\s+/g, "(")
+    .replace(/\s+\)/g, ")")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  // Corregir signo negativo unario al inicio o tras '('
+  expr = expr.replace(/^-\s+/, "-").replace(/\(\s*-\s+/g, "(-");
+  return expr;
+};
+
 const detectLineFromName = (name: string): string => {
   const upper = name.toUpperCase();
   const knownLines = [
@@ -107,6 +194,7 @@ const detectLineFromName = (name: string): string => {
     "ROTONDA 750",
     "MODENA 2",
     "MODENA",
+    "MÓDENA",
     "A30 NEW",
     "A30",
     "A40",
@@ -119,10 +207,13 @@ const detectLineFromName = (name: string): string => {
     "FUSION HYDRO",
   ];
   for (const l of knownLines) {
-    if (upper.includes(l)) return l;
+    if (upper.includes(l)) return l.replace("Ó", "O");
   }
   const words = upper
-    .replace(/CORREDIZA|VENTANA|PUERTA|PAÑO FIJO|BANDEROLA|OSCILOBATIENTE/g, "")
+    .replace(
+      /\b(MEDIDAS DE CORTE|CORREDIZA|VENTANA|PUERTA|PAÑO FIJO|PANO FIJO|BANDEROLA|OSCILOBATIENTE|PROYECTANTE|VENTILUZ|DE ABRIR|DE REBATIR|ABRIR|REBATIR|DE|HOJAS?|\d+)\b/g,
+      "",
+    )
     .trim()
     .split(/\s+/)
     .filter(Boolean);
@@ -330,11 +421,866 @@ export const recomputeFormulaFromReference = (
   return `H${formatSignedTerm(diff)}`;
 };
 
-export const parseProductionReportText = (
+const normalizeSingleCutSide = (token: string): "45" | "90" | null => {
+  const t = (token || "").trim().toLowerCase();
+  if (!t) return null;
+  if (t === "45" || t === "45°" || t === "45º" || t === "i" || t.startsWith("inglet")) {
+    return "45";
+  }
+  if (t === "90" || t === "90°" || t === "90º" || t === "r" || t.startsWith("rect")) {
+    return "90";
+  }
+  return null;
+};
+
+const extractCutFromEnd = (
+  line: string,
+): { cutStart: "45" | "90"; cutEnd: "45" | "90"; index: number } | null => {
+  const pairedRegex =
+    /(?:^|\s|\t|\|)((?:45|90)\s*[°º]?|inglete|recto|[ir])\s*[\/\-]\s*((?:45|90)\s*[°º]?|inglete|recto|[ir])\s*$/i;
+  const pairedMatch = line.match(pairedRegex);
+  if (pairedMatch && pairedMatch.index !== undefined) {
+    const s = normalizeSingleCutSide(pairedMatch[1]);
+    const e = normalizeSingleCutSide(pairedMatch[2]);
+    if (s && e) {
+      const fullMatch = pairedMatch[0];
+      const leadingLen = fullMatch.length - fullMatch.trimStart().length;
+      return {
+        cutStart: s,
+        cutEnd: e,
+        index: pairedMatch.index + leadingLen,
+      };
+    }
+  }
+
+  const singleWordOrDegRegex =
+    /(?:^|\s|\t|\|)(inglete|recto|(?:45|90)\s*[°º])\s*$/i;
+  const singleMatch = line.match(singleWordOrDegRegex);
+  if (singleMatch && singleMatch.index !== undefined) {
+    const side = normalizeSingleCutSide(singleMatch[1]);
+    if (side) {
+      const fullMatch = singleMatch[0];
+      const leadingLen = fullMatch.length - fullMatch.trimStart().length;
+      return {
+        cutStart: side,
+        cutEnd: side,
+        index: singleMatch.index + leadingLen,
+      };
+    }
+  }
+
+  return null;
+};
+
+const isStandaloneCutLine = (line: string): boolean => {
+  const t = (line || "").trim();
+  return (
+    /^(?:(?:45|90)\s*[°º]?|inglete|recto|[ir])\s*[\/\-]\s*(?:(?:45|90)\s*[°º]?|inglete|recto|[ir])$/i.test(t) ||
+    /^(?:inglete|recto|(?:45|90)\s*[°º])$/i.test(t)
+  );
+};
+
+const extractThicknessMmFromText = (text: string): number => {
+  const m = (text || "").match(/(\d+(?:[.,]\d+)?)\s*mm\b/i);
+  return m ? parseLocalizedNumber(m[1]) : 0;
+};
+
+const parseGlassPairExpression = (
+  exprRaw: string,
+): { wFormula: string; hFormula: string } | null => {
+  const cleaned = (exprRaw || "").trim();
+  if (!cleaned) return null;
+
+  let parts: string[] = [];
+  if (cleaned.includes("//")) {
+    parts = cleaned.split("//").map((p) => p.trim()).filter(Boolean);
+  } else if (cleaned.includes("|")) {
+    parts = cleaned.split("|").map((p) => p.trim()).filter(Boolean);
+  } else if (cleaned.includes(";")) {
+    parts = cleaned.split(";").map((p) => p.trim()).filter(Boolean);
+  } else if (cleaned.includes("×")) {
+    parts = cleaned.split("×").map((p) => p.trim()).filter(Boolean);
+  } else if (/\s+[xX]\s+/.test(cleaned)) {
+    parts = cleaned.split(/\s+[xX]\s+/).map((p) => p.trim()).filter(Boolean);
+  } else if (/\s+\/\s+(?=(?:alto\s*[:=]?\s*)?(?:\d+(?:[.,]\d+)?\s*\*?\s*)?[Hh]\b)/i.test(cleaned)) {
+    parts = cleaned
+      .split(/\s+\/\s+(?=(?:alto\s*[:=]?\s*)?(?:\d+(?:[.,]\d+)?\s*\*?\s*)?[Hh]\b)/i)
+      .map((p) => p.trim())
+      .filter(Boolean);
+  }
+
+  if (parts.length < 2) return null;
+
+  const stripAxisLabel = (s: string) =>
+    s.replace(/^(?:ancho|alto|w|h)\s*[:=]\s*/i, "").trim();
+
+  const p0 = stripAxisLabel(parts[0]);
+  const p1 = stripAxisLabel(parts[1]);
+
+  let rawW = p0;
+  let rawH = p1;
+  // Si vienen invertidos (H primero y A/W después), normalizarlos
+  if (
+    /[Hh]/.test(p0) &&
+    !/[AaWw]/.test(p0) &&
+    /[AaWw]/.test(p1) &&
+    !/[Hh]/.test(p1)
+  ) {
+    rawW = p1;
+    rawH = p0;
+  }
+
+  const wFormula = convertCatalogFormulaToWH(rawW);
+  const hFormula = convertCatalogFormulaToWH(rawH);
+  if (!wFormula || !hFormula) return null;
+  return { wFormula, hFormula };
+};
+
+const looksLikeProductionReportFormat = (rawText: string): boolean => {
+  const t = rawText || "";
+  if (/^P\s*A\s*R\s*T\s*E\b/im.test(t)) return true;
+  if (/^\.\s*Perfiles\b/im.test(t)) return true;
+  if (/\bde\s+\d+\s*[xX×]\s*\d+\b/.test(t) && /\b\d+\s+[IRir]{1,2}\s+\(/.test(t)) {
+    return true;
+  }
+  return false;
+};
+
+const isCatalogCutSheetFormat = (rawText: string): boolean => {
+  const t = rawText || "";
+  if (looksLikeProductionReportFormat(t)) return false;
+  if (/\b(45|90)\s*[°º]?\s*[\/\-]\s*(45|90)\s*[°º]?\b/.test(t)) return true;
+  if (/medidas\s+de\s+corte/i.test(t)) return true;
+  if (/descuento\s+de\s+(?:perfiles|vidrios)/i.test(t)) return true;
+  if (/\bcant\.?\s+(?:c[oó]digo|medida)\b/i.test(t)) return true;
+  if (/accesorios(?:\s*,\s*herrajes|\s+y\s+guarniciones)/i.test(t)) return true;
+  if (/\b(?:inglete|recto)\s*(?:[\/\-]\s*(?:inglete|recto))?\s*$/im.test(t)) return true;
+  if (/\b(?:vidrios?|cristales?)\b[\s\S]{0,160}[AWHawh]\s*[-+*/]\s*\d+/i.test(t)) return true;
+  if (/\b(?:[AWH]\s*[-+*/]\s*\d+|\d+\s*[AWH]\s*\+\s*\d+\s*[AWH])\b/.test(t)) {
+    return true;
+  }
+  return false;
+};
+
+const isCatalogSectionHeader = (
+  line: string,
+): "profiles" | "accessories" | "glasses" | null => {
+  const t = (line || "").trim();
+  if (/^(?:descuento\s+de\s+)?perfiles\b/i.test(t)) return "profiles";
+  if (/^(?:accesorios(?:\s*,\s*herrajes|\s+y\s+guarniciones|\b)|guarniciones|herrajes)\b/i.test(t)) {
+    return "accessories";
+  }
+  if (/^(?:descuento\s+de\s+)?(?:vidrios?|cristales?)\b(?:\s*\([^)]*\))?(?:\s*:)?\s*$/i.test(t)) {
+    return "glasses";
+  }
+  return null;
+};
+
+const isCatalogTableColumnHeader = (line: string): boolean => {
+  const t = (line || "").trim();
+  return (
+    (/^(?:c[oó]digo|cant\.?)\b/i.test(t) &&
+      /(?:descripci[oó]n|cant\.?|medida|corte|f[oó]rmula|[aá]ng\.?)/i.test(t))
+  );
+};
+
+const adjustSimpleAxisOffset = (formula: string, deltaMm: number): string | undefined => {
+  if (!Number.isFinite(deltaMm) || deltaMm === 0) return formula;
+  const m = (formula || "").trim().match(/^([WH])\s*([+-])\s*(\d+(?:[.,]\d+)?)$/i);
+  if (!m) return undefined;
+  const axis = m[1].toUpperCase();
+  const sign = m[2] === "-" ? -1 : 1;
+  const baseVal = sign * parseLocalizedNumber(m[3]);
+  const nextVal = Math.round((baseVal + deltaMm) * 100) / 100;
+  if (nextVal === 0) return axis;
+  return nextVal > 0 ? `${axis} + ${nextVal}` : `${axis} - ${Math.abs(nextVal)}`;
+};
+
+const parseCatalogCutSheetText = (
   rawText: string,
   aluminum: AluminumProfile[],
   accessories: Accessory[],
 ): ParsedProductionReport => {
+  const rawLines = (rawText || "").replace(/\r\n/g, "\n").split("\n");
+  const warnings: string[] = [];
+
+  // Pre-unir líneas sueltas producto de saltos de tabla al copiar desde PDF/Excel/Tarjetas
+  const lines: string[] = [];
+  let scanSection: "none" | "profiles" | "accessories" | "glasses" = "none";
+
+  const isStandaloneAccessoryQty = (txt: string): boolean =>
+    /^(?:\*{1,2}|\d+(?:[.,]\d+)?\s*(?:u\.?|un\.?|unid\.?|pares?|par|m|ml|mts|jgo\.?|juegos?|kit\.?)?|\d*\s*[AWHawh]\s*(?:[+\-*/]\s*\d*\s*[AWHawh0-9().,\s]*)?)$/i.test(
+      txt.trim(),
+    );
+
+  for (const l of rawLines) {
+    const trimmed = l.trim();
+    if (!trimmed) continue;
+
+    const detectedSec = isCatalogSectionHeader(trimmed);
+    if (detectedSec) {
+      scanSection = detectedSec;
+      lines.push(trimmed);
+      continue;
+    }
+
+    if (isCatalogTableColumnHeader(trimmed)) {
+      lines.push(trimmed);
+      continue;
+    }
+
+    if (scanSection === "profiles") {
+      const prev = lines[lines.length - 1] || "";
+      const prevIsHeader =
+        isCatalogSectionHeader(prev) !== null || isCatalogTableColumnHeader(prev);
+      const prevHasCut = Boolean(extractCutFromEnd(prev));
+      const startsNewProfileRow =
+        /^(?:\d+(?:[.,]\d+)?\s+(?:\d{3,6}|[A-Za-z]{1,6}\s*\d+)|(?:[A-Z]{1,6}\s+\d+|[A-Za-z]{2,5}\d{2,5}))\b/.test(
+          trimmed,
+        );
+
+      if (lines.length > 0 && !prevIsHeader && !prevHasCut && !startsNewProfileRow) {
+        lines[lines.length - 1] = `${prev} ${trimmed}`;
+        continue;
+      }
+      if (isStandaloneCutLine(trimmed) && lines.length > 0 && !prevIsHeader && !prevHasCut) {
+        lines[lines.length - 1] = `${prev} ${trimmed}`;
+        continue;
+      }
+    } else if (scanSection === "accessories") {
+      const prev = lines[lines.length - 1] || "";
+      const prevIsHeader =
+        isCatalogSectionHeader(prev) !== null || isCatalogTableColumnHeader(prev);
+      if (
+        lines.length > 0 &&
+        !prevIsHeader &&
+        isStandaloneAccessoryQty(trimmed) &&
+        !isStandaloneAccessoryQty(prev)
+      ) {
+        lines[lines.length - 1] = `${prev} ${trimmed}`;
+        continue;
+      }
+    } else if (scanSection === "glasses") {
+      if (
+        lines.length > 0 &&
+        /^(?:vidrio|cristal|dvh|f[oó]rmula)[^:]*:\s*$/i.test(lines[lines.length - 1])
+      ) {
+        lines[lines.length - 1] = `${lines[lines.length - 1]} ${trimmed}`;
+        continue;
+      }
+    } else {
+      const isStandaloneAngle = isStandaloneCutLine(trimmed);
+      const isStandaloneQty = /^(?:\*{1,2}|\d+(?:[.,]\d+)?(?:\s*[AWH].*)?|[1-9]?\s*[AaWwHh]\s*(?:[+\-*/]\s*[0-9AWHa-z()+*/.\s-]+)?)$/.test(
+        trimmed,
+      );
+      if (
+        isStandaloneAngle &&
+        lines.length > 0 &&
+        !extractCutFromEnd(lines[lines.length - 1]) &&
+        lines[lines.length - 1].split(/\s+/).length >= 4 &&
+        /(?:^|\s)(?:\*+|[AWH]|\d+(?:[.,]\d+)?)\s*$/.test(lines[lines.length - 1])
+      ) {
+        lines[lines.length - 1] = `${lines[lines.length - 1]} ${trimmed}`;
+        continue;
+      }
+      if (
+        isStandaloneQty &&
+        lines.length > 0 &&
+        /^(?:[A-Z]{1,6}\s+\d+|[A-Za-z0-9._-]+(?:\(\d+\))?)\s+\D+$/.test(lines[lines.length - 1])
+      ) {
+        lines[lines.length - 1] = `${lines[lines.length - 1]} ${trimmed}`;
+        continue;
+      }
+      if (
+        lines.length > 0 &&
+        /^(?:vidrio|cristal|dvh|f[oó]rmula)[^:]*:\s*$/i.test(lines[lines.length - 1])
+      ) {
+        lines[lines.length - 1] = `${lines[lines.length - 1]} ${trimmed}`;
+        continue;
+      }
+    }
+
+    lines.push(trimmed);
+  }
+
+  // 1. Título, línea y metadata antes de "Perfiles" / "Accesorios" / "Vidrios"
+  const titleLines: string[] = [];
+  for (const t of lines) {
+    if (isCatalogSectionHeader(t) !== null || isCatalogTableColumnHeader(t)) {
+      break;
+    }
+    if (/^medidas\s+de\s+corte$/i.test(t)) continue;
+    if (isStandaloneCutLine(t)) continue;
+    if (/^(?:vs|dvh)\s*\d+/i.test(t) || /\bhasta\s+\d+\s*mm\b/i.test(t)) continue;
+    // Cortar solo si ya es una fila completa de perfil (código + descripción + corte)
+    if (Boolean(extractCutFromEnd(t)) && t.split(/\s+/).length >= 4) {
+      break;
+    }
+    titleLines.push(t);
+  }
+
+  const headerText = titleLines.join(" ").replace(/\s+/g, " ").trim();
+  const nonBrandTitleLines = titleLines.filter(
+    (tl) => !/^(?:aluar\s*[·\-/|]\s*m[oó]dena|aluar\s*[·\-/|]\s*a\d+|aluar\s*[·\-/|]\s*rotonda.*|m[oó]dena|a30(?:\s+new)?|rotonda\s*\d+|herrero)$/i.test(tl.trim()),
+  );
+  const openingName =
+    (nonBrandTitleLines.length > 0 ? nonBrandTitleLines.join(" ") : headerText)
+      .replace(/\s+/g, " ")
+      .trim() || "RECETA DE CATÁLOGO";
+  const detectedLine = detectLineFromName(headerText || openingName);
+  const leavesMatch = (headerText || openingName).match(/(\d+)\s*hojas?/i);
+  let leaves = leavesMatch ? parseInt(leavesMatch[1], 10) : 0;
+
+  type Section = "none" | "profiles" | "accessories" | "glasses";
+  let section: Section = "none";
+  let profileCantFirst = false;
+
+  let baseWidth = 1000;
+  let baseHeight = 1000;
+
+  let hasCatalogGlass = false;
+  let glassPanesCount = 0;
+  let glassDetail = "";
+  let glassFormulaW = "W - 50";
+  let glassFormulaH = "H - 50";
+  let dvhFormulaW: string | undefined;
+  let dvhFormulaH: string | undefined;
+  let refGlassW = 0;
+  let refGlassH = 0;
+  let glassContravidriosNote = "";
+  let pendingGlassSingleW = "";
+  let pendingGlassSingleH = "";
+
+  const parsedProfilesRaw: Array<{
+    rawLine: string;
+    code: string;
+    detail: string;
+    quantity: number;
+    formula: string;
+    cutStart: "45" | "90";
+    cutEnd: "45" | "90";
+    isVariable: boolean;
+    variableNote?: string;
+    axis: "W" | "H";
+    role: NonNullable<RecipeProfile["role"]>;
+    alternative?: "A" | "B";
+    thicknessMm: number;
+  }> = [];
+
+  const parsedAccessoriesRaw: Array<{
+    rawLine: string;
+    code: string;
+    detail: string;
+    quantity: number;
+    unit: string;
+    isLinear: boolean;
+    formula: string;
+    isVariable: boolean;
+    note?: string;
+  }> = [];
+
+  for (const t of lines) {
+    if (/^medidas\s+de\s+corte$/i.test(t)) continue;
+
+    const headerSec = isCatalogSectionHeader(t);
+    if (headerSec === "profiles") {
+      section = "profiles";
+      const dimMatch = t.match(/A\s*=\s*(\d+(?:[.,]\d+)?)\s*[×xX]\s*H\s*=\s*(\d+(?:[.,]\d+)?)/i);
+      if (dimMatch) {
+        const bw = parseLocalizedNumber(dimMatch[1]);
+        const bh = parseLocalizedNumber(dimMatch[2]);
+        if (bw >= 100) baseWidth = bw;
+        if (bh >= 100) baseHeight = bh;
+      }
+      continue;
+    }
+    if (headerSec === "accessories") {
+      section = "accessories";
+      continue;
+    }
+    if (headerSec === "glasses") {
+      section = "glasses";
+      const panesM = t.match(/(\d+)\s*pa[nñ]/i);
+      if (panesM) {
+        glassPanesCount = Math.max(1, parseInt(panesM[1], 10));
+      }
+      continue;
+    }
+
+    if (isCatalogTableColumnHeader(t)) {
+      if (/^cant\.?\s+c[oó]digo\b/i.test(t)) {
+        profileCantFirst = true;
+      } else if (/^c[oó]digo\b/i.test(t)) {
+        profileCantFirst = false;
+      }
+      continue;
+    }
+
+    if (/^(?:\*+|\(\d+\)|nota\b)/i.test(t)) {
+      continue;
+    }
+
+    // Detectar líneas de Vidrios / DVH (en sección vidrios o por prefijo explícito)
+    const isExplicitGlassPrefix = /^(?:vidrios?|cristales?|dvh)\b[^:]*:/i.test(t);
+    if (section === "glasses" || isExplicitGlassPrefix) {
+      // Nota de contravidrios compatibles en tarjeta de vidrios (no crear accesorio)
+      const contraM = t.match(/^contravidrios?\s*:\s*(.+)$/i);
+      if (contraM) {
+        glassContravidriosNote = contraM[1].trim();
+        continue;
+      }
+
+      // Nota comparativa VS / DVH: "Luz interior + 15 mm (VS) / + 20 mm (DVH)."
+      const vsDvhDiffM = t.match(
+        /\+\s*(\d+(?:[.,]\d+)?)\s*mm\s*\(VS\)\s*\/\s*\+\s*(\d+(?:[.,]\d+)?)\s*mm\s*\(DVH\)/i,
+      );
+      if (vsDvhDiffM) {
+        const vsAdd = parseLocalizedNumber(vsDvhDiffM[1]);
+        const dvhAdd = parseLocalizedNumber(vsDvhDiffM[2]);
+        const delta = dvhAdd - vsAdd;
+        if (hasCatalogGlass && delta !== 0 && !dvhFormulaW) {
+          dvhFormulaW = adjustSimpleAxisOffset(glassFormulaW, delta);
+          dvhFormulaH = adjustSimpleAxisOffset(glassFormulaH, delta);
+        }
+        glassDetail = glassDetail
+          ? `${glassDetail} · VS +${vsAdd} / DVH +${dvhAdd} mm`
+          : `VS +${vsAdd} / DVH +${dvhAdd} mm`;
+        continue;
+      }
+
+      // Medida numérica de vidrio de referencia: "875 × 875 mm"
+      const refDimM = t.match(/^(\d+(?:[.,]\d+)?)\s*[×xX]\s*(\d+(?:[.,]\d+)?)\s*mm\b/i);
+      if (refDimM) {
+        refGlassW = parseLocalizedNumber(refDimM[1]);
+        refGlassH = parseLocalizedNumber(refDimM[2]);
+        continue;
+      }
+
+      const colonIdx = t.indexOf(":");
+      let label = colonIdx !== -1 ? t.slice(0, colonIdx).trim() : "";
+      let exprPart = colonIdx !== -1 ? t.slice(colonIdx + 1).trim() : t.trim();
+      if (colonIdx === -1) {
+        const noColonMatch = exprPart.match(
+          /^((?:vidrios?|cristales?|dvh)[^AWH\n]*?)\s+((?:\d+\s*\*?\s*)?[AWHawh(].+)$/i,
+        );
+        if (noColonMatch) {
+          label = noColonMatch[1].trim();
+          exprPart = noColonMatch[2].trim();
+        }
+      }
+      const pair = parseGlassPairExpression(exprPart);
+
+      if (pair) {
+        const isDvhLine = /\b(?:dvh|doble|termopanel)\b/i.test(label);
+        if (isDvhLine) {
+          dvhFormulaW = pair.wFormula;
+          dvhFormulaH = pair.hFormula;
+          if (!hasCatalogGlass) {
+            glassFormulaW = pair.wFormula;
+            glassFormulaH = pair.hFormula;
+            glassDetail = label || "DVH";
+            hasCatalogGlass = true;
+          }
+        } else {
+          glassFormulaW = pair.wFormula;
+          glassFormulaH = pair.hFormula;
+          const cleanLabel =
+            label && !/^f[oó]rmula$/i.test(label) ? label : "Vidrio";
+          glassDetail = cleanLabel;
+          hasCatalogGlass = true;
+        }
+        continue;
+      }
+
+      // Soporte de 2 líneas separadas ("Ancho: A - 68" / "Alto: H - 68")
+      if (/^(?:ancho|w)\b/i.test(label) && exprPart) {
+        pendingGlassSingleW = convertCatalogFormulaToWH(exprPart);
+      } else if (/^(?:alto|h)\b/i.test(label) && exprPart) {
+        pendingGlassSingleH = convertCatalogFormulaToWH(exprPart);
+      }
+      if (pendingGlassSingleW && pendingGlassSingleH) {
+        glassFormulaW = pendingGlassSingleW;
+        glassFormulaH = pendingGlassSingleH;
+        glassDetail = glassDetail || "Vidrio";
+        hasCatalogGlass = true;
+      }
+      continue;
+    }
+
+    // Intentar parsear fila de Perfil (termina en 45°/45°, 90°/90°, Inglete, Recto, Inglete/Recto, etc.)
+    const cutMatch = extractCutFromEnd(t);
+    if (cutMatch && (section === "profiles" || section === "none")) {
+      const cutStart = cutMatch.cutStart;
+      const cutEnd = cutMatch.cutEnd;
+      let withoutAngle = t.slice(0, cutMatch.index).trim();
+
+      // Si viene columna evaluada "1000 mm" o "961 mm" justo antes del corte, retirarla dejando la fórmula
+      withoutAngle = withoutAngle.replace(/\s+\d+(?:[.,]\d+)?\s*mm\s*$/i, "").trim();
+
+      let code = "";
+      let detail = "";
+      let qtyRaw = "";
+      let formulaRaw = "";
+
+      const cols = withoutAngle
+        .split(/\t|\s*\|\s*|\s{2,}/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+
+      const looksCantFirstRow =
+        profileCantFirst ||
+        /^\s*(?:\d+(?:[.,]\d+)?|\*{1,2})\s+(?:\d{3,6}|[A-Za-z]{1,6}\s*\d+[A-Za-z0-9./-]*)(?:\s*\/\s*(?:\d{3,6}|[A-Za-z]{1,6}\s*\d+[A-Za-z0-9./-]*))*\s+/.test(
+          withoutAngle,
+        );
+
+      if (looksCantFirstRow) {
+        if (cols.length >= 4) {
+          qtyRaw = cols[0];
+          code = cols[1];
+          formulaRaw = cols[cols.length - 1];
+          detail = cols.slice(2, cols.length - 1).join(" ");
+        } else {
+          const cfMatch = withoutAngle.match(
+            /^(\d+(?:[.,]\d+)?|\*{1,2})\s+((?:\d{3,6}|[A-Za-z]{1,6}\s*\d+[A-Za-z0-9./-]*)(?:\s*\/\s*(?:\d{3,6}|[A-Za-z]{1,6}\s*\d+[A-Za-z0-9./-]*))*)\s+(.+)$/,
+          );
+          if (cfMatch) {
+            qtyRaw = cfMatch[1].trim();
+            code = cfMatch[2].trim();
+            const rest = cfMatch[3].trim();
+            const tailMatch = rest.match(
+              /^(.+?)\s+(\*{1,2}|(?:\d(?:[.,]\d+)?\s*\*?\s*|\d+(?:[.,]\d+)?\s*\*\s*)?[AWHawh](?:\s*[+\-*/]\s*(?:\d+(?:[.,]\d+)?|[AWHawh]|\([^)]+\)))*|\([^)]*[AWHawh][^)]*\)(?:\s*[+\-*/]\s*\d+(?:[.,]\d+)?)?)\s*$/,
+            );
+            if (tailMatch) {
+              detail = tailMatch[1].trim();
+              formulaRaw = tailMatch[2].trim();
+            }
+          }
+        }
+      } else if (cols.length >= 4) {
+        code = cols[0];
+        detail = cols.slice(1, cols.length - 2).join(" ");
+        qtyRaw = cols[cols.length - 2];
+        formulaRaw = cols[cols.length - 1];
+      } else {
+        const codeMatch = withoutAngle.match(
+          /^([A-Za-z]{1,6}\s+\d+[A-Za-z0-9./-]*(?:\(\d+\))?|[A-Za-z0-9._-]+(?:\(\d+\))?)\s+(.+)$/,
+        );
+        if (codeMatch) {
+          code = codeMatch[1].trim();
+          const rest = codeMatch[2].trim();
+          const tailMatch =
+            rest.match(
+              /^(.+?)\s+(\d+(?:[.,]\d+)?|\*{1,2})\s+(\*{1,2}|(?:\d(?:[.,]\d+)?\s*\*?\s*|\d+(?:[.,]\d+)?\s*\*\s*)?[AWHawh(][AWHawh0-9+\-*/().,\s]*)\s*$/,
+            ) ||
+            rest.match(
+              /^(.+?)\s+(\d+(?:[.,]\d+)?|\*{1,2})\s+(\d+(?:[.,]\d+)?)\s*$/,
+            );
+          if (tailMatch) {
+            detail = tailMatch[1].trim();
+            qtyRaw = tailMatch[2].trim();
+            formulaRaw = tailMatch[3].trim();
+          }
+        }
+      }
+
+      if (code && detail && qtyRaw && formulaRaw) {
+        const isVar = qtyRaw.includes("*") || formulaRaw.includes("*") || qtyRaw === "-" || formulaRaw === "-";
+        const qty = isVar ? 1 : Math.max(1, Math.round(parseLocalizedNumber(qtyRaw)) || 1);
+        const convertedFormula = isVar ? "H" : convertCatalogFormulaToWH(formulaRaw);
+
+        const axis: "W" | "H" = convertedFormula.includes("W") && !convertedFormula.includes("H")
+          ? "W"
+          : convertedFormula.includes("H") && !convertedFormula.includes("W")
+            ? "H"
+            : classifyAxisAndRole(detail, "").axis;
+
+        const detailLower = detail.toLowerCase();
+        let role: NonNullable<RecipeProfile["role"]> = classifyAxisAndRole(detail, "").role;
+        if (detailLower.includes("pletina")) {
+          role = "Otro";
+        } else if (detailLower.includes("tapajunta") || detailLower.includes("contramarco")) {
+          role = "Tapajuntas";
+        }
+
+        const detailThicknessMm = extractThicknessMmFromText(detail);
+
+        // Soportar códigos alternativos en la misma fila (ej. "6215 / 6227") -> Selector A y B
+        const splitCodes = code
+          .split(/\s*\/\s*/)
+          .map((c) => c.trim())
+          .filter(Boolean);
+
+        splitCodes.forEach((rawSingleCode, codeIdx) => {
+          const cleanCode = normalizeCatalogCode(rawSingleCode);
+          const matchedExisting = findAluminumByCode(aluminum, rawSingleCode);
+          const finalCode = matchedExisting ? matchedExisting.code : cleanCode;
+          const altChoice: "A" | "B" | undefined =
+            splitCodes.length >= 2 ? (codeIdx === 0 ? "A" : "B") : undefined;
+
+          if (isVar && codeIdx === 0) {
+            warnings.push(
+              `${finalCode} (${detail}) figura con cantidad/medida variable (*) en el catálogo; quedó desmarcado por defecto para que decidas si incluirlo.`,
+            );
+          }
+
+          parsedProfilesRaw.push({
+            rawLine: t,
+            code: finalCode,
+            detail,
+            quantity: qty,
+            formula: convertedFormula || (axis === "W" ? "W" : "H"),
+            cutStart,
+            cutEnd,
+            isVariable: isVar,
+            variableNote: isVar
+              ? "Medida/cant. variable (*)"
+              : altChoice
+                ? `Alternativa ${altChoice}`
+                : undefined,
+            axis,
+            role,
+            alternative: altChoice,
+            thicknessMm: matchedExisting?.thickness || detailThicknessMm || 0,
+          });
+        });
+        continue;
+      }
+    }
+
+    // Parsear fila de Accesorio (sección accesorios o línea sin cortes)
+    if (section === "accessories" || (!cutMatch && section === "none")) {
+      let code = "";
+      let detail = "";
+      let qtyRaw = "";
+
+      const cols = t
+        .split(/\t|\s*\|\s*|\s{2,}/)
+        .map((c) => c.trim())
+        .filter(Boolean);
+
+      if (cols.length >= 3) {
+        code = cols[0];
+        detail = cols.slice(1, cols.length - 1).join(" ");
+        qtyRaw = cols[cols.length - 1];
+      } else {
+        const qtyTailM = t.match(
+          /^(.+?)\s+(\*{1,2}|(?:\d+(?:[.,]\d+)?\s*)?[AWHawh](?:\s*[+\-*/]\s*(?:\d+(?:[.,]\d+)?\s*)?[AWHawh0-9().,\s]*)?|\d+(?:[.,]\d+)?(?:\s*(?:u\.?|un\.?|unid\.?|pares?|par|m|ml|mts|jgo\.?|juegos?|kit\.?))?)\s*$/i,
+        );
+        if (qtyTailM) {
+          const leftPart = qtyTailM[1].trim();
+          qtyRaw = qtyTailM[2].trim();
+
+          const alnumCodeM = leftPart.match(
+            /^([A-Za-z]{1,6}\s+\d+[A-Za-z0-9./-]*(?:\(\d+\))?|[A-Za-z0-9._-]*\d+[A-Za-z0-9._-]*(?:\(\d+\))?)\s+(.+)$/,
+          );
+          const titledCodeM = leftPart.match(
+            /^([A-ZÁÉÍÓÚÑ][a-záéíóúñ0-9./-]+(?:\s+[a-záéíóúñ0-9./-]+){0,2})\s+([A-ZÁÉÍÓÚÑ].+)$/,
+          );
+          const genericFirstWordM = leftPart.match(/^(\S+)\s+(.+)$/);
+
+          if (alnumCodeM) {
+            code = alnumCodeM[1].trim();
+            detail = alnumCodeM[2].trim();
+          } else if (titledCodeM) {
+            code = titledCodeM[1].trim();
+            detail = titledCodeM[2].trim();
+          } else if (genericFirstWordM) {
+            code = genericFirstWordM[1].trim();
+            detail = genericFirstWordM[2].trim();
+          }
+        }
+      }
+
+      if (code && detail && qtyRaw) {
+        if (/^c[oó]digo$/i.test(code)) continue;
+        const hasFootnote = /\(\s*\d+\s*\)/.exec(code);
+        const cleanCode = normalizeCatalogCode(code);
+        const matchedExisting = findAccessoryByCode(accessories, code);
+        const finalCode = matchedExisting ? matchedExisting.code : cleanCode;
+
+        const isVar = qtyRaw.includes("*");
+        const hasAxisExpr = /[AWHawh]/.test(qtyRaw) && !/^\d+(?:[.,]\d+)?\s*(?:u\.?|un\.?|unid\.?|pares?|par|jgo\.?|kit\.?)$/i.test(qtyRaw);
+        const hasLinearUnit = /\b(?:m|ml|mts)\b/i.test(qtyRaw);
+        const isPairUnit = /\b(?:par|pares)\b/i.test(qtyRaw);
+
+        let isLinear = false;
+        let formula = "";
+        let qty = 1;
+        let unit = "u";
+        let note: string | undefined;
+
+        if (hasFootnote) {
+          note = `Nota ${hasFootnote[0]} del catálogo`;
+        }
+
+        if (isVar) {
+          qty = 1;
+          note = "Cantidad variable (** en catálogo)";
+          warnings.push(
+            `Accesorio ${finalCode} (${detail}) figura con cantidad variable (**); revisá y tildalo si deseás incluirlo.`,
+          );
+        } else if (hasAxisExpr) {
+          isLinear = true;
+          unit = "m";
+          formula = convertCatalogFormulaToWH(qtyRaw.replace(/\b(?:m|ml|mts)\b/gi, "").trim());
+          qty = 1;
+        } else if (hasLinearUnit) {
+          isLinear = true;
+          unit = "m";
+          const num = parseLocalizedNumber(qtyRaw.replace(/[A-Za-z.]+/g, ""));
+          formula = "(W + H) * 2";
+          qty = num > 0 ? 1 : 1;
+        } else {
+          qty = parseLocalizedNumber(qtyRaw.replace(/[^\d.,]/g, "")) || 1;
+          unit = isPairUnit ? "par" : "u";
+        }
+
+        parsedAccessoriesRaw.push({
+          rawLine: t,
+          code: finalCode,
+          detail,
+          quantity: qty,
+          unit,
+          isLinear,
+          formula,
+          isVariable: isVar,
+          note,
+        });
+      }
+    }
+  }
+
+  // Fallback si la tarjeta sólo dio dimensión numérica de vidrio (ej. 875 × 875 mm) sin línea "Fórmula:"
+  if (!hasCatalogGlass && refGlassW > 0 && refGlassH > 0) {
+    const diffW = Math.round((refGlassW - baseWidth) * 100) / 100;
+    const diffH = Math.round((refGlassH - baseHeight) * 100) / 100;
+    glassFormulaW = diffW === 0 ? "W" : diffW > 0 ? `W + ${diffW}` : `W - ${Math.abs(diffW)}`;
+    glassFormulaH = diffH === 0 ? "H" : diffH > 0 ? `H + ${diffH}` : `H - ${Math.abs(diffH)}`;
+    glassDetail = glassDetail || "Vidrio (referencia tarjeta)";
+    hasCatalogGlass = true;
+  }
+
+  if (!leaves) {
+    leaves = openingName.toUpperCase().includes("CORRED") ? 2 : 1;
+  }
+
+  const typologyProfilesForDetection = parsedProfilesRaw.map((p) => ({
+    cutCode: p.cutStart === "45" && p.cutEnd === "45" ? "II" : p.cutStart === "90" && p.cutEnd === "90" ? "RR" : "IR",
+    role: p.role,
+    tag: p.detail,
+  }));
+
+  const { type, visualType, isSliding } = detectTypology(
+    openingName,
+    leaves,
+    typologyProfilesForDetection,
+  );
+
+  const profiles: ParsedProfileEntry[] = parsedProfilesRaw.map((rp) => {
+    const matched = findAluminumByCode(aluminum, rp.code);
+    const lengthMm = Math.round(evaluateFormula(rp.formula, baseWidth, baseHeight, 1, 1) * 10) / 10;
+    return {
+      rawLine: rp.rawLine,
+      code: rp.code,
+      detail: rp.detail,
+      quantity: rp.quantity,
+      lengthMm: Number.isFinite(lengthMm) && lengthMm > 0 ? lengthMm : 1000,
+      cutCode: `${rp.cutStart}/${rp.cutEnd}`,
+      cutStart: rp.cutStart,
+      cutEnd: rp.cutEnd,
+      tag: rp.variableNote || "",
+      weightPerMeter: matched?.weightPerMeter || 0,
+      thicknessMm: matched?.thickness || rp.thicknessMm || 0,
+      section: "frame_leaf",
+      axis: rp.axis,
+      role: rp.role,
+      alternative: rp.alternative,
+      formula: rp.formula,
+      includeByDefault: !rp.isVariable,
+      variableNote: rp.variableNote,
+      matchedProfileId: matched?.id,
+    };
+  });
+
+  const parsedAccessories: ParsedAccessoryEntry[] = parsedAccessoriesRaw.map((ra) => {
+    const matched = findAccessoryByCode(accessories, ra.code);
+    return {
+      rawLine: ra.rawLine,
+      code: ra.code,
+      detail: ra.detail,
+      quantity: ra.quantity,
+      unit: ra.unit,
+      isLinear: ra.isLinear,
+      formula: ra.formula,
+      includeByDefault: !ra.isVariable,
+      skipReason: ra.note,
+      matchedAccessoryId: matched?.id,
+    };
+  });
+
+  const evalGlassW = hasCatalogGlass
+    ? Math.max(0, Math.round(evaluateFormula(glassFormulaW, baseWidth, baseHeight, 1, 1) * 10) / 10)
+    : 0;
+  const evalGlassH = hasCatalogGlass
+    ? Math.max(0, Math.round(evaluateFormula(glassFormulaH, baseWidth, baseHeight, 1, 1) * 10) / 10)
+    : 0;
+
+  if (!hasCatalogGlass) {
+    warnings.push(
+      "Lectura 2 (Catálogo): no se detectó sección 'Vidrios' en el texto; se cargó W - 50 / H - 50 por defecto para que lo ajustes antes de importar.",
+    );
+  }
+
+  if (glassContravidriosNote) {
+    warnings.push(
+      `Contravidrios informados en la tarjeta (no incluidos como barras automáticas): ${glassContravidriosNote}.`,
+    );
+  }
+
+  if (profiles.length === 0) {
+    warnings.push(
+      "No se detectaron filas de perfiles con formato Código / Descripción / Cant. / Medida / Corte (ej: 45°/45°, 90°/90°, Inglete o Recto).",
+    );
+  }
+
+  return {
+    sourceFormat: "catalog_cut_sheet",
+    itemCode: "CAT",
+    name: openingName.toUpperCase(),
+    line: detectedLine,
+    type,
+    visualType,
+    baseWidth,
+    baseHeight,
+    leaves: Math.max(1, leaves),
+    isSliding,
+    glassDetail: glassDetail || undefined,
+    glassPanesCount: Math.max(1, glassPanesCount || leaves),
+    glassWidthMm: evalGlassW,
+    glassHeightMm: evalGlassH,
+    glassFormulaW,
+    glassFormulaH,
+    dvhFormulaW,
+    dvhFormulaH,
+    hasCatalogGlass,
+    profiles,
+    accessories: parsedAccessories,
+    warnings,
+  };
+};
+
+export const parseProductionReportText = (
+  rawText: string,
+  aluminum: AluminumProfile[],
+  accessories: Accessory[],
+  mode: ReportParsingMode = "auto",
+): ParsedProductionReport => {
+  if (
+    mode === "catalog_cut_sheet" ||
+    (mode === "auto" && isCatalogCutSheetFormat(rawText))
+  ) {
+    return parseCatalogCutSheetText(rawText, aluminum, accessories);
+  }
   const normalized = (rawText || "").replace(/\r\n/g, "\n");
   const lines = normalized.split("\n").map((l) => l.trimEnd());
   const warnings: string[] = [];
@@ -715,6 +1661,7 @@ export const parseProductionReportText = (
   }
 
   return {
+    sourceFormat: "production_report",
     itemCode,
     name: openingName.toUpperCase(),
     line: detectLineFromName(openingName),
@@ -746,7 +1693,8 @@ export const buildRecipeFromParsedReport = (
   parsed: ParsedProductionReport,
   aluminum: AluminumProfile[],
   accessories: Accessory[],
-  selectedAccessoryFlags: Record<number, boolean>,
+  selectedAccessoryFlags: Record<number, boolean> = {},
+  selectedProfileFlags?: Record<number, boolean>,
 ): {
   recipe: ProductRecipe;
   missingProfiles: Array<{
@@ -769,34 +1717,35 @@ export const buildRecipeFromParsedReport = (
     { code: string; detail: string }
   >();
 
-  const findAlu = (code: string) =>
-    aluminum.find(
-      (a) => a.code.trim().toUpperCase() === code.trim().toUpperCase(),
-    );
+  const findAlu = (code: string) => findAluminumByCode(aluminum, code);
+  const findAcc = (code: string) => findAccessoryByCode(accessories, code);
 
-  const findAcc = (code: string) =>
-    accessories.find(
-      (a) => a.code.trim().toUpperCase() === code.trim().toUpperCase(),
-    );
+  const recipeProfiles: RecipeProfile[] = [];
+  parsed.profiles.forEach((p, idx) => {
+    const isIncluded =
+      selectedProfileFlags && selectedProfileFlags[idx] !== undefined
+        ? selectedProfileFlags[idx]
+        : p.includeByDefault !== false;
+    if (!isIncluded) return;
 
-  const recipeProfiles: RecipeProfile[] = parsed.profiles.map((p) => {
     const alu = findAlu(p.code);
-    if (!alu && !missingProfilesMap.has(p.code.toUpperCase())) {
-      missingProfilesMap.set(p.code.toUpperCase(), {
+    if (!alu && !missingProfilesMap.has(compactCodeKey(p.code))) {
+      missingProfilesMap.set(compactCodeKey(p.code), {
         code: p.code,
         detail: p.detail,
         weightPerMeter: p.weightPerMeter || 0.5,
         thickness: p.thicknessMm || 40,
       });
     }
-    return {
+    recipeProfiles.push({
       profileId: alu?.id || `missing:${p.code}`,
       quantity: p.quantity,
       formula: p.formula,
       cutStart: p.cutStart,
       cutEnd: p.cutEnd,
       role: p.role,
-    };
+      ...(p.alternative ? { alternative: p.alternative } : {}),
+    });
   });
 
   let defaultTapajuntasProfileId: string | undefined;
@@ -804,8 +1753,8 @@ export const buildRecipeFromParsedReport = (
     const tapAlu = findAlu(parsed.tapajuntasCode);
     if (tapAlu) {
       defaultTapajuntasProfileId = tapAlu.id;
-    } else if (!missingProfilesMap.has(parsed.tapajuntasCode.toUpperCase())) {
-      missingProfilesMap.set(parsed.tapajuntasCode.toUpperCase(), {
+    } else if (!missingProfilesMap.has(compactCodeKey(parsed.tapajuntasCode))) {
+      missingProfilesMap.set(compactCodeKey(parsed.tapajuntasCode), {
         code: parsed.tapajuntasCode,
         detail: parsed.tapajuntasDetail || "Tapajuntas",
         weightPerMeter: parsed.tapajuntasWeightPerMeter || 0.26,
@@ -823,8 +1772,8 @@ export const buildRecipeFromParsedReport = (
     if (!isSelected) return;
 
     const acc = findAcc(a.code);
-    if (!acc && !missingAccessoriesMap.has(a.code.toUpperCase())) {
-      missingAccessoriesMap.set(a.code.toUpperCase(), {
+    if (!acc && !missingAccessoriesMap.has(compactCodeKey(a.code))) {
+      missingAccessoriesMap.set(compactCodeKey(a.code), {
         code: a.code,
         detail: a.detail,
       });
@@ -849,6 +1798,8 @@ export const buildRecipeFromParsedReport = (
     accessories: recipeAccessories,
     glassFormulaW: parsed.glassFormulaW,
     glassFormulaH: parsed.glassFormulaH,
+    ...(parsed.dvhFormulaW ? { dvhFormulaW: parsed.dvhFormulaW } : {}),
+    ...(parsed.dvhFormulaH ? { dvhFormulaH: parsed.dvhFormulaH } : {}),
     glassDeductionW: 0,
     glassDeductionH: 0,
     defaultTapajuntas: Boolean(parsed.tapajuntasCode),
