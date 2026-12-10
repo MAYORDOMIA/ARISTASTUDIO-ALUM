@@ -28,13 +28,15 @@ export const inferTapajuntasBrandFamily = (raw?: string): BrandFamily => {
   if (!t) return null;
 
   if (
-    /\b(ALUAR|MODENA|A30|A\s*30|A40|A\s*40|HERRERO|EKONAL|MASSA)\b/.test(t)
+    /\b(ALUAR|MODENA|MODENA\s*2|A30|A\s*30|A40|A\s*40|HERRERO|EKONAL|MASSA)\b/.test(
+      t,
+    )
   ) {
     return "ALUAR";
   }
 
   if (
-    /\b(HYDRO|HIDRO|FUSION|ROTONDA|ROT\s*640|ROT\s*750|HA\s*62|HA62|HA\s*110|HA110|PRISMA)\b/.test(
+    /\b(HYDRO|HIDRO|FUSION|ROTONDA|ROTONDA\s*640|ROTONDA\s*750|ROT\s*640|ROT640|ROT\s*750|ROT750|HA\s*62|HA62|HA\s*110|HA110|PRISMA)\b/.test(
       t,
     )
   ) {
@@ -82,6 +84,12 @@ const GENERIC_LINE_TOKENS = new Set([
   "SUPLEMENTARIO",
   "BASE",
   "UNIVERSAL",
+  "TODAS",
+  "TODO",
+  "ESTANDAR",
+  "GENERAL",
+  "NUEVO",
+  "NUEVA",
 ]);
 
 const extractSignificantTokens = (raw?: string): string[] =>
@@ -95,7 +103,10 @@ const isGenericLineLabel = (normLine: string): boolean =>
   normLine === "COMPLEMENTARIA" ||
   normLine === "COMPLEMENTARIAS" ||
   normLine === "COMPLEMENTO" ||
-  normLine === "COMPLEMENTOS";
+  normLine === "COMPLEMENTOS" ||
+  normLine === "UNIVERSAL" ||
+  normLine === "TODAS" ||
+  normLine === "TODAS LAS LINEAS";
 
 const matchesLineTarget = (
   targetRaw: string,
@@ -116,6 +127,9 @@ const matchesLineTarget = (
   const targetBrand = inferTapajuntasBrandFamily(targetNorm);
   if (openingBrand && targetBrand) {
     return openingBrand === targetBrand;
+  }
+  if (targetBrand && !openingBrand) {
+    return false;
   }
 
   if (
@@ -153,48 +167,46 @@ export const doesTapajuntasRecipeMatchOpening = (
 
   const tjLineNorm = normalizeLineText(tjRecipe.line);
   const tjNameNorm = normalizeLineText(tjRecipe.name);
-  const tjCombined = `${tjLineNorm} ${tjNameNorm}`.trim();
+  const tjSpecificLineNorm = isGenericLineLabel(tjLineNorm) ? "" : tjLineNorm;
+  const tjCombined = `${tjSpecificLineNorm} ${tjNameNorm}`.trim();
 
+  const tjBrand =
+    inferTapajuntasBrandFamily(tjSpecificLineNorm) ||
+    inferTapajuntasBrandFamily(tjNameNorm);
+  const tjTokens = extractSignificantTokens(tjCombined);
+
+  // Solo considerar "UNIVERSAL / TODAS" cuando la receta NO nombra una línea/marca específica
   if (
-    tjLineNorm === "UNIVERSAL" ||
-    tjLineNorm === "TODAS" ||
-    tjLineNorm === "TODAS LAS LINEAS"
+    (tjLineNorm === "UNIVERSAL" ||
+      tjLineNorm === "TODAS" ||
+      tjLineNorm === "TODAS LAS LINEAS") &&
+    !tjBrand &&
+    tjTokens.length === 0
   ) {
     return true;
   }
 
-  const tjBrand = inferTapajuntasBrandFamily(tjCombined);
+  // Si ambos tienen marca conocida (ej. ALUAR vs HYDRO), deben coincidir
   if (openBrand && tjBrand) {
     return openBrand === tjBrand;
   }
-  if ((openBrand && !tjBrand) || (!openBrand && tjBrand)) {
-    // Si una tiene marca clara (Aluar vs Hydro) y la otra es de otra marca/texto sin coincidir por tokens
-    if (!isGenericLineLabel(tjLineNorm) && !isGenericLineLabel(openLineNorm)) {
-      if (
-        openLineNorm === tjLineNorm ||
-        openLineNorm.includes(tjLineNorm) ||
-        tjLineNorm.includes(openLineNorm)
-      ) {
-        return true;
-      }
-    }
-    const tjToks = extractSignificantTokens(tjCombined);
-    const openToks = new Set(extractSignificantTokens(openCombined));
-    return tjToks.some((tok) => openToks.has(tok));
+  // Si el tapajuntas declara una marca conocida (ej. Aluar) pero la abertura es de otra línea sin marca Aluar
+  if (tjBrand && !openBrand) {
+    return false;
   }
 
-  if (!isGenericLineLabel(tjLineNorm) && !isGenericLineLabel(openLineNorm)) {
+  if (tjSpecificLineNorm && !isGenericLineLabel(openLineNorm)) {
     if (
-      openLineNorm === tjLineNorm ||
-      openLineNorm.includes(tjLineNorm) ||
-      tjLineNorm.includes(openLineNorm)
+      openLineNorm === tjSpecificLineNorm ||
+      openLineNorm.includes(tjSpecificLineNorm) ||
+      tjSpecificLineNorm.includes(openLineNorm)
     ) {
       return true;
     }
   }
 
-  const tjTokens = extractSignificantTokens(tjCombined);
   const openTokens = new Set(extractSignificantTokens(openCombined));
+  if (tjTokens.length === 0) return false;
   return tjTokens.some((tok) => openTokens.has(tok));
 };
 

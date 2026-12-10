@@ -1705,6 +1705,41 @@ const ProductRecipeEditor: React.FC<Props> = ({
                           </option>
                         ))}
                       </select>
+                      <div
+                        className={`flex items-center gap-2 px-3 py-2 rounded-xl border ${
+                          isComplementaryRecipe(recipe)
+                            ? "bg-purple-50/60 border-purple-200/70"
+                            : "bg-sky-50/50 border-sky-100/50"
+                        }`}
+                      >
+                        <span
+                          className={`text-[8px] font-black uppercase tracking-widest ${
+                            isComplementaryRecipe(recipe)
+                              ? "text-purple-500"
+                              : "text-sky-400"
+                          }`}
+                        >
+                          Línea:
+                        </span>
+                        <input
+                          placeholder={
+                            isComplementaryRecipe(recipe)
+                              ? "ALUAR / HIDRO / UNIVERSAL"
+                              : "LÍNEA"
+                          }
+                          className={`bg-transparent border-none text-[10px] font-black uppercase outline-none ${
+                            isComplementaryRecipe(recipe)
+                              ? "text-purple-700 w-32"
+                              : "text-sky-600 w-24"
+                          }`}
+                          value={recipe.line || ""}
+                          onChange={(e) =>
+                            updateRecipe(recipe.id, {
+                              line: e.target.value.toUpperCase(),
+                            })
+                          }
+                        />
+                      </div>
                       {!isComplementaryRecipe(recipe) && (
                         <>
                           <select
@@ -1720,22 +1755,6 @@ const ProductRecipeEditor: React.FC<Props> = ({
                               </option>
                             ))}
                           </select>
-                          <div
-                            className={`flex items-center gap-2 px-3 py-2 bg-sky-50/50 rounded-xl border border-sky-100/50 `}
-                          >
-                            <span className="text-[8px] font-black text-sky-400 uppercase tracking-widest">
-                              Línea:
-                            </span>
-                            <input
-                              className="bg-transparent border-none text-[10px] font-black uppercase text-sky-600 outline-none w-24"
-                              value={recipe.line || ""}
-                              onChange={(e) =>
-                                updateRecipe(recipe.id, {
-                                  line: e.target.value.toUpperCase(),
-                                })
-                              }
-                            />
-                          </div>
                           <div
                             className={`flex items-center gap-2 px-3 py-2 bg-emerald-50/50 rounded-xl border border-emerald-100/50 `}
                           >
