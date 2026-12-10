@@ -886,7 +886,7 @@ const ProductRecipeEditor: React.FC<Props> = ({
     const defaultCat = COMPLEMENTARY_CATEGORIES[0];
     const newRecipe: ProductRecipe = {
       id: Date.now().toString(),
-      name: isComp ? "NUEVO MOSQUITERO COMPLEMENTARIO" : "NUEVA CARPINTERÍA",
+      name: isComp ? "NUEVA RECETA COMPLEMENTARIA" : "NUEVA CARPINTERÍA",
       line: isComp ? "UNIVERSAL" : "LÍNEA BASE",
       type: isComp ? "Complementaria" : "Ventana",
       isComplementary: isComp,
@@ -898,7 +898,7 @@ const ProductRecipeEditor: React.FC<Props> = ({
       activationRule: isComp
         ? {
             triggerType: "switch",
-            switchLabel: "Incluir Mosquitero",
+            switchLabel: "Incluir Complemento",
             defaultActiveInQuoter: false,
           }
         : undefined,
@@ -1899,7 +1899,29 @@ const ProductRecipeEditor: React.FC<Props> = ({
                         const newCatId = e.target.value as ComplementaryCategory;
                         const catData = COMPLEMENTARY_CATEGORIES.find((c) => c.id === newCatId);
                         if (catData) {
+                          const defaultNames = new Set([
+                            "NUEVO MOSQUITERO COMPLEMENTARIO",
+                            "NUEVA RECETA COMPLEMENTARIA",
+                            "NUEVO COMPLEMENTO",
+                            "MOSQUITERO COMPLEMENTARIO",
+                            "TAPAJUNTAS / CONTRAMARCO",
+                            ...COMPLEMENTARY_CATEGORIES.map((c) =>
+                              c.label.toUpperCase(),
+                            ),
+                          ]);
+                          const currentUpper = (recipe.name || "")
+                            .trim()
+                            .toUpperCase();
+                          const nextAutoName =
+                            newCatId === "tapajuntas_contramarco"
+                              ? "TAPAJUNTAS / CONTRAMARCO"
+                              : newCatId === "mosquitero"
+                                ? "MOSQUITERO COMPLEMENTARIO"
+                                : catData.label.toUpperCase();
                           updateRecipe(recipe.id, {
+                            ...(defaultNames.has(currentUpper) || !currentUpper
+                              ? { name: nextAutoName }
+                              : {}),
                             complementCategory: newCatId,
                             complementaryType: newCatId === "dvh" ? "dvh" : newCatId === "mosquitero" ? "mosquitero" : newCatId === "cortina_persiana" ? "cortina" : newCatId === "premarco" ? "premarco" : "otro",
                             dimensionReference: catData.defaultRef,

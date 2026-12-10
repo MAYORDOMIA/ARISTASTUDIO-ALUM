@@ -59,6 +59,23 @@ export const isTapajuntasComplementaryRecipe = (
   );
 };
 
+export const getTapajuntasRecipeDisplayName = (
+  recipe?: ProductRecipe | null,
+): string => {
+  if (!recipe) return "Tapajuntas / Contramarco";
+  const raw = (recipe.name || "").trim();
+  const norm = normalizeLineText(raw);
+  if (
+    !norm ||
+    norm.includes("MOSQUITERO") ||
+    norm === "NUEVA RECETA COMPLEMENTARIA" ||
+    norm === "NUEVO COMPLEMENTO"
+  ) {
+    return "Tapajuntas / Contramarco";
+  }
+  return raw;
+};
+
 const GENERIC_LINE_TOKENS = new Set([
   "DE",
   "LA",
@@ -90,6 +107,8 @@ const GENERIC_LINE_TOKENS = new Set([
   "GENERAL",
   "NUEVO",
   "NUEVA",
+  "MOSQUITERO",
+  "MOSQUITEROS",
 ]);
 
 const extractSignificantTokens = (raw?: string): string[] =>

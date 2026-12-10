@@ -134,6 +134,9 @@ export interface AssembledMosquiteroSpec {
 
 export const isMosquiteroRecipe = (r?: ProductRecipe | null): boolean => {
   if (!r) return false;
+  if (r.complementCategory && r.complementCategory !== "mosquitero") {
+    return false;
+  }
   return (
     r.type === "Mosquitero" ||
     r.complementCategory === "mosquitero" ||

@@ -40,7 +40,10 @@ import {
   Quote,
 } from "../types";
 import { calculateCompositePrice } from "../services/calculator";
-import { getTapajuntasOptionsForOpening } from "../services/tapajuntasHelper";
+import {
+  getTapajuntasOptionsForOpening,
+  getTapajuntasRecipeDisplayName,
+} from "../services/tapajuntasHelper";
 import { generateClientDetailedPDF } from "../services/pdfGenerator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 import { OpeningIllustration, renderOpeningToDataUrl } from "./OpeningIllustration";
@@ -1769,7 +1772,7 @@ export const PublicWebQuoter: React.FC<Props> = ({
                                     {opt.profile.code} • {opt.profile.detail}
                                   </div>
                                   <div className="text-[9px] text-slate-400 truncate">
-                                    {opt.recipe.name} ({opt.recipe.line})
+                                    {getTapajuntasRecipeDisplayName(opt.recipe)} ({opt.recipe.line})
                                   </div>
                                 </button>
                               );

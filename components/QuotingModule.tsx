@@ -78,6 +78,7 @@ import {
 import {
   getTapajuntasOptionsForOpening,
   resolveSelectedTapajuntasProfile,
+  getTapajuntasRecipeDisplayName,
 } from "../services/tapajuntasHelper";
 import { RecipeIllustrationPreview } from "./ProductRecipeEditor";
 const TJ_LINE_COLOR = "rgba(15, 23, 42, 0.6)";
@@ -3406,8 +3407,10 @@ const QuotingModule: React.FC<Props> = ({
                         </p>
                         {activeTapajuntasResolution.recipe && (
                           <p className="text-[8px] font-bold text-sky-600 uppercase truncate">
-                            {activeTapajuntasResolution.recipe.line} —{" "}
-                            {activeTapajuntasResolution.recipe.name}
+                            {activeTapajuntasResolution.recipe.line} •{" "}
+                            {getTapajuntasRecipeDisplayName(
+                              activeTapajuntasResolution.recipe,
+                            )}
                           </p>
                         )}
                       </div>
@@ -3977,7 +3980,7 @@ const QuotingModule: React.FC<Props> = ({
                           )}
                         </div>
                         <p className="text-[9px] font-bold text-sky-700 uppercase mt-0.5 truncate">
-                          {opt.recipe.line} • {opt.recipe.name}
+                          {opt.recipe.line} • {getTapajuntasRecipeDisplayName(opt.recipe)}
                         </p>
                         <p className="text-[9px] font-bold text-slate-400 uppercase mt-0.5">
                           Solape: {Number(opt.profile.thickness || 0)} mm •{" "}
