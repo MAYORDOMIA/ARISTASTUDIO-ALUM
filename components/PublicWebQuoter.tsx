@@ -47,6 +47,7 @@ import {
 import { generateClientDetailedPDF } from "../services/pdfGenerator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 import { OpeningIllustration, renderOpeningToDataUrl } from "./OpeningIllustration";
+import { ProfileImageThumb } from "./ProfileImageThumb";
 
 interface Props {
   config: GlobalConfig;
@@ -1762,17 +1763,32 @@ export const PublicWebQuoter: React.FC<Props> = ({
                                     setSelectedTapajuntasProfileId(opt.profile.id);
                                     setSelectedTapajuntasRecipeId(opt.recipe.id);
                                   }}
-                                  className={`p-2 rounded-xl border text-left transition-all ${
+                                  className={`p-2 rounded-xl border text-left transition-all flex items-center gap-2 ${
                                     active
                                       ? "bg-sky-50 border-sky-500 text-sky-900"
                                       : "bg-white border-slate-200 text-slate-600 hover:border-sky-300"
                                   }`}
                                 >
-                                  <div className="text-[10px] font-black uppercase truncate">
-                                    {opt.profile.code} • {opt.profile.detail}
+                                  <div className="w-10 h-10 rounded-lg bg-white border border-slate-200 p-0.5 shrink-0 flex items-center justify-center overflow-hidden">
+                                    <ProfileImageThumb
+                                      code={opt.profile.code}
+                                      userId={tenantId}
+                                      eager
+                                      className="w-full h-full flex items-center justify-center"
+                                      fallback={
+                                        <span className="text-[9px] font-black text-sky-700">
+                                          {opt.profile.code}
+                                        </span>
+                                      }
+                                    />
                                   </div>
-                                  <div className="text-[9px] text-slate-400 truncate">
-                                    {getTapajuntasRecipeDisplayName(opt.recipe)} ({opt.recipe.line})
+                                  <div className="min-w-0 flex-1">
+                                    <div className="text-[10px] font-black uppercase truncate">
+                                      {opt.profile.code} • {opt.profile.detail}
+                                    </div>
+                                    <div className="text-[9px] text-slate-400 truncate">
+                                      {getTapajuntasRecipeDisplayName(opt.recipe)} ({opt.recipe.line})
+                                    </div>
                                   </div>
                                 </button>
                               );

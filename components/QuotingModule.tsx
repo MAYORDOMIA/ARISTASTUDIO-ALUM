@@ -3409,20 +3409,35 @@ const QuotingModule: React.FC<Props> = ({
                 {extras.tapajuntas && (
                   <div className="space-y-1.5 mt-0.5 animate-in fade-in slide-in-from-top-1">
                     <div className="flex items-center justify-between gap-2 bg-sky-50/80 border border-sky-100 rounded-lg px-2 py-1">
-                      <div className="min-w-0">
-                        <p className="text-[9px] font-black text-sky-900 uppercase truncate">
-                          {activeTapajuntasResolution.profile
-                            ? `${activeTapajuntasResolution.profile.code} • ${activeTapajuntasResolution.profile.detail}`
-                            : "Sin perfil suplementario asignado"}
-                        </p>
-                        {activeTapajuntasResolution.recipe && (
-                          <p className="text-[8px] font-bold text-sky-600 uppercase truncate">
-                            {activeTapajuntasResolution.recipe.line} •{" "}
-                            {getTapajuntasRecipeDisplayName(
-                              activeTapajuntasResolution.recipe,
-                            )}
-                          </p>
+                      <div className="flex items-center gap-2 min-w-0">
+                        {activeTapajuntasResolution.profile && (
+                          <ProfileImageThumb
+                            code={activeTapajuntasResolution.profile.code}
+                            userId={userId}
+                            eager
+                            className="w-8 h-8 rounded-md bg-white border border-sky-200 p-0.5 shrink-0 flex items-center justify-center overflow-hidden"
+                            fallback={
+                              <span className="text-[8px] font-black text-sky-700">
+                                {activeTapajuntasResolution.profile.code}
+                              </span>
+                            }
+                          />
                         )}
+                        <div className="min-w-0">
+                          <p className="text-[9px] font-black text-sky-900 uppercase truncate">
+                            {activeTapajuntasResolution.profile
+                              ? `${activeTapajuntasResolution.profile.code} • ${activeTapajuntasResolution.profile.detail}`
+                              : "Sin perfil suplementario asignado"}
+                          </p>
+                          {activeTapajuntasResolution.recipe && (
+                            <p className="text-[8px] font-bold text-sky-600 uppercase truncate">
+                              {activeTapajuntasResolution.recipe.line} •{" "}
+                              {getTapajuntasRecipeDisplayName(
+                                activeTapajuntasResolution.recipe,
+                              )}
+                            </p>
+                          )}
+                        </div>
                       </div>
                       <button
                         type="button"
@@ -3969,19 +3984,44 @@ const QuotingModule: React.FC<Props> = ({
                       }`}
                     >
                       <div
-                        className={`w-12 h-12 rounded-xl flex items-center justify-center font-black text-xs shadow-sm border shrink-0 transition-colors ${
+                        className={`w-14 h-14 rounded-xl flex items-center justify-center font-black text-xs shadow-sm border shrink-0 overflow-hidden p-1 transition-colors ${
                           isSelected
-                            ? "bg-sky-600 text-white border-sky-700"
-                            : "bg-white text-sky-700 border-slate-100 group-hover:bg-sky-600 group-hover:text-white"
+                            ? "bg-white border-sky-400"
+                            : "bg-white border-slate-200 group-hover:border-sky-300"
                         }`}
                       >
-                        {opt.profile.code}
+                        <ProfileImageThumb
+                          code={opt.profile.code}
+                          userId={userId}
+                          eager
+                          className="w-full h-full flex items-center justify-center"
+                          fallback={
+                            <span
+                              className={`text-[11px] font-black ${
+                                isSelected ? "text-sky-700" : "text-sky-700"
+                              }`}
+                            >
+                              {opt.profile.code}
+                            </span>
+                          }
+                        />
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
-                          <h4 className="text-xs font-black uppercase tracking-wide text-slate-800 truncate">
-                            {opt.profile.detail}
-                          </h4>
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${
+                                isSelected
+                                  ? "bg-sky-600 text-white"
+                                  : "bg-sky-100 text-sky-800"
+                              }`}
+                            >
+                              {opt.profile.code}
+                            </span>
+                            <h4 className="text-xs font-black uppercase tracking-wide text-slate-800 truncate">
+                              {opt.profile.detail}
+                            </h4>
+                          </div>
                           {isSelected && (
                             <CheckCircle
                               size={16}

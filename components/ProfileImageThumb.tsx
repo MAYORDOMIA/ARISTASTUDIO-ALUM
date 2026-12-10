@@ -55,13 +55,20 @@ export const ProfileImageThumb: React.FC<ProfileImageThumbProps> = ({
   }
 
   return (
-    <div className={className}>
+    <div className={`relative ${className}`}>
+      {!loaded && fallback ? (
+        <div className="inset-0 flex items-center justify-center w-full h-full">
+          {fallback}
+        </div>
+      ) : null}
       <img
         src={activeUrl}
         alt={alt || (code ? `Perfil ${code}` : "Perfil")}
         loading={eager ? "eager" : "lazy"}
         decoding="async"
-        className={`${imgClassName} transition-opacity duration-150 ${loaded ? "opacity-100" : "opacity-0"}`}
+        className={`${imgClassName} transition-opacity duration-150 ${
+          loaded ? "opacity-100" : "opacity-0 absolute inset-0 pointer-events-none"
+        }`}
         onLoad={() => {
           setLoaded(true);
           onHasImageChange?.(true, activeUrl);
