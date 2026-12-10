@@ -23,6 +23,7 @@ import {
   getAssembledMosquiteroMeshDimensions,
   formatCompositeName,
 } from "./calculator";
+import { resolveSelectedTapajuntasProfile } from "./tapajuntasHelper";
 
 const getModuleDimsInItem = (
   item: QuoteItem,
@@ -1188,29 +1189,17 @@ export const generateBarOptimizationPDF = (
       }
     });
 
-    // Lógica Tapajuntas Unificada: Solo si está activado
+    // Lógica Tapajuntas Unificada (Exclusivo recetas suplementarias): Solo si está activado
     if (item.extras.tapajuntas) {
       const firstRecipe = recipes.find(
-        (r) => r.id === validModules[0].recipeId,
+        (r) => r.id === validModules[0]?.recipeId,
       );
-      let tjProfile = aluminum.find(
-        (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
+      const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
+        item.extras,
+        firstRecipe,
+        recipes,
+        aluminum,
       );
-
-      // Fallback: Si no hay default configurado, buscar el primer perfil con rol Tapajuntas en la receta
-      if (!tjProfile && firstRecipe) {
-        const tjRef = firstRecipe.profiles.find((p) => p.role === "Tapajuntas");
-        if (tjRef) tjProfile = aluminum.find((p) => p.id === tjRef.profileId);
-      }
-
-      // Fallback global
-      if (!tjProfile) {
-        tjProfile = aluminum.find(
-          (p) =>
-            p.code.toUpperCase().includes("TJ") ||
-            p.detail.toLowerCase().includes("tapajunta"),
-        );
-      }
 
       if (tjProfile) {
         const list = cutsByProfile.get(tjProfile.id) || [];
@@ -2245,29 +2234,17 @@ export const generateMaterialsOrderPDF = (
       }
     });
 
-    // Sumatoria Unificada de Tapajuntas en el pedido de materiales
+    // Sumatoria Unificada de Tapajuntas en el pedido de materiales (Exclusivo recetas suplementarias)
     if (item.extras.tapajuntas && validModules.length > 0) {
       const firstRecipe = recipes.find(
         (r) => r.id === validModules[0].recipeId,
       );
-      let tjProfile = aluminum.find(
-        (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
+      const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
+        item.extras,
+        firstRecipe,
+        recipes,
+        aluminum,
       );
-
-      // Fallback: Si no hay default configurado, buscar el primer perfil con rol Tapajuntas en la receta
-      if (!tjProfile && firstRecipe) {
-        const tjRef = firstRecipe.profiles.find((p) => p.role === "Tapajuntas");
-        if (tjRef) tjProfile = aluminum.find((p) => p.id === tjRef.profileId);
-      }
-
-      // Fallback global
-      if (!tjProfile) {
-        tjProfile = aluminum.find(
-          (p) =>
-            p.code.toUpperCase().includes("TJ") ||
-            p.detail.toLowerCase().includes("tapajunta"),
-        );
-      }
 
       if (tjProfile) {
         const tjThick = Number(tjProfile.thickness || 30);
@@ -2973,6 +2950,57 @@ export const generateMaterialsOrderPDF = (
            });
          });
        }
+    }
+
+    if (item.extras.tapajuntas && item.composition.modules.length > 0) {
+      const firstRecipe = recipes.find(
+        (r) => r.id === item.composition.modules[0]?.recipeId,
+      );
+      const { profile: tjProfile, recipe: tjRecipe } =
+        resolveSelectedTapajuntasProfile(
+          item.extras,
+          firstRecipe,
+          recipes,
+          aluminum,
+        );
+      if (tjRecipe?.accessories && tjRecipe.accessories.length > 0) {
+        const tjThick = Number(tjProfile?.thickness || 30);
+        const { top, bottom, left, right } = item.extras.tapajuntasSides;
+        const tjPerimeterMm =
+          (top ? item.width + (left ? tjThick : 0) + (right ? tjThick : 0) : 0) +
+          (bottom ? item.width + (left ? tjThick : 0) + (right ? tjThick : 0) : 0) +
+          (left ? item.height + (top ? tjThick : 0) + (bottom ? tjThick : 0) : 0) +
+          (right ? item.height + (top ? tjThick : 0) + (bottom ? tjThick : 0) : 0);
+
+        tjRecipe.accessories.forEach((ra) => {
+          if (ra.isAlternative || (ra.quantity || 0) <= 0) return;
+          const acc = accessories.find(
+            (a) => a.id === ra.accessoryId || a.code === ra.accessoryId,
+          );
+          if (!acc) return;
+          const existing = accSummary.get(acc.id) || {
+            code: acc.code,
+            detail: acc.detail,
+            qty: 0,
+            isLinear: ra.isLinear || false,
+          };
+          if (ra.isLinear) {
+            const lengthMm = ra.formula
+              ? evaluateFormula(ra.formula, item.width, item.height)
+              : tjPerimeterMm;
+            existing.qty += (lengthMm / 1000) * (ra.quantity || 1) * item.quantity;
+          } else if (ra.isSpaced && ra.spacingMm) {
+            const lengthMm = ra.formula
+              ? evaluateFormula(ra.formula, item.width, item.height)
+              : tjPerimeterMm;
+            const count = Math.ceil(lengthMm / ra.spacingMm);
+            existing.qty += count * (ra.quantity || 1) * item.quantity;
+          } else {
+            existing.qty += (ra.quantity || 0) * item.quantity;
+          }
+          accSummary.set(acc.id, existing);
+        });
+      }
     }
   });
   const accBody = Array.from(accSummary.values()).map((a: any) => [
@@ -4256,29 +4284,17 @@ export const generateAssemblyOrderPDF = (
       }
     }
 
-    // Sumatoria Unificada de Tapajuntas en la Hoja de Taller
+    // Sumatoria Unificada de Tapajuntas en la Hoja de Taller (Exclusivo recetas suplementarias)
     if (item.extras.tapajuntas) {
       const firstRecipe = recipes.find(
-        (r) => r.id === item.composition.modules[0].recipeId,
+        (r) => r.id === item.composition.modules[0]?.recipeId,
       );
-      let tjProfile = aluminum.find(
-        (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
+      const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
+        item.extras,
+        firstRecipe,
+        recipes,
+        aluminum,
       );
-
-      // Fallback
-      if (!tjProfile && firstRecipe) {
-        const tjRef = firstRecipe.profiles.find((p) => p.role === "Tapajuntas");
-        if (tjRef) tjProfile = aluminum.find((p) => p.id === tjRef.profileId);
-      }
-
-      // Fallback global
-      if (!tjProfile) {
-        tjProfile = aluminum.find(
-          (p) =>
-            p.code.toUpperCase().includes("TJ") ||
-            p.detail.toLowerCase().includes("tapajunta"),
-        );
-      }
 
       if (tjProfile) {
         const tjThick = Number(tjProfile.thickness || 30);

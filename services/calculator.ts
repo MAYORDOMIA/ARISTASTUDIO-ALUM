@@ -18,6 +18,7 @@ import {
   getDVHExtras,
   extractsDVHThickness,
 } from "./dvhHelper";
+import { resolveSelectedTapajuntasProfile } from "./tapajuntasHelper";
 
 export const evaluateFormula = (
   formula: string,
@@ -606,23 +607,16 @@ export const calculateCompositePrice = (
     totalAluWeight += cWeight;
   }
 
-  // Cálculo de Tapajuntas Unificado (Para Individuales y Conjuntos)
+  // Cálculo de Tapajuntas Unificado (Exclusivo desde recetas suplementarias de tapajuntas)
   if (item.extras.tapajuntas && validModules.length > 0) {
     const firstRecipe = recipes.find((r) => r.id === validModules[0].recipeId);
-    let tjProfile = profiles.find(
-      (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
-    );
-    if (!tjProfile && firstRecipe) {
-      const tjRef = firstRecipe.profiles.find((p) => p.role === "Tapajuntas");
-      if (tjRef) tjProfile = profiles.find((p) => p.id === tjRef.profileId);
-    }
-    if (!tjProfile) {
-      tjProfile = profiles.find(
-        (p) =>
-          p.code.toUpperCase().includes("TJ") ||
-          p.detail.toLowerCase().includes("tapajunta"),
+    const { profile: tjProfile, recipe: tjRecipe } =
+      resolveSelectedTapajuntasProfile(
+        item.extras,
+        firstRecipe,
+        recipes,
+        profiles,
       );
-    }
 
     if (tjProfile) {
       const tjThick = Number(tjProfile.thickness || 30);
@@ -804,6 +798,32 @@ export const calculateCompositePrice = (
         (totalTjMm / 1000) * Number(tjProfile.weightPerMeter || 0);
       totalAluCost += tjWeight * baseAluPrice;
       totalAluWeight += tjWeight;
+
+      if (tjRecipe?.accessories && tjRecipe.accessories.length > 0) {
+        tjRecipe.accessories.forEach((ra) => {
+          if (ra.isAlternative) return;
+          const acc = accessories.find(
+            (a) => a.id === ra.accessoryId || a.code === ra.accessoryId,
+          );
+          if (!acc) return;
+          const uPrice = Number(acc.unitPrice || 0);
+          const qty = Number(ra.quantity || 0);
+          if (ra.isLinear) {
+            const lengthMm = ra.formula
+              ? evaluateFormula(ra.formula, item.width, item.height)
+              : totalTjMm;
+            totalAccCost += uPrice * (lengthMm / 1000) * (qty || 1);
+          } else if (ra.isSpaced && ra.spacingMm) {
+            const lengthMm = ra.formula
+              ? evaluateFormula(ra.formula, item.width, item.height)
+              : totalTjMm;
+            const count = Math.ceil(lengthMm / ra.spacingMm);
+            totalAccCost += uPrice * count * (qty === 0 ? 1 : qty);
+          } else {
+            totalAccCost += uPrice * qty;
+          }
+        });
+      }
     }
   }
 

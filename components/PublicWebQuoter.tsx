@@ -40,6 +40,7 @@ import {
   Quote,
 } from "../types";
 import { calculateCompositePrice } from "../services/calculator";
+import { getTapajuntasOptionsForOpening } from "../services/tapajuntasHelper";
 import { generateClientDetailedPDF } from "../services/pdfGenerator";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 import { OpeningIllustration, renderOpeningToDataUrl } from "./OpeningIllustration";
@@ -227,6 +228,10 @@ export const PublicWebQuoter: React.FC<Props> = ({
 
   // 4. Sistema de Tapajuntas (TJ)
   const [withTJ, setWithTJ] = useState<boolean>(false);
+  const [selectedTapajuntasProfileId, setSelectedTapajuntasProfileId] =
+    useState<string>("");
+  const [selectedTapajuntasRecipeId, setSelectedTapajuntasRecipeId] =
+    useState<string>("");
   const [tjSides, setTjSides] = useState<{
     top: boolean;
     bottom: boolean;
@@ -313,6 +318,14 @@ export const PublicWebQuoter: React.FC<Props> = ({
     });
   }, [availableRecipes, selectedCategory, selectedLine, searchQuery]);
 
+  const compatibleTapajuntasOptions = useMemo(
+    () =>
+      customizingRecipe
+        ? getTapajuntasOptionsForOpening(recipes, aluminum, customizingRecipe)
+        : [],
+    [recipes, aluminum, customizingRecipe]
+  );
+
   // Cálculo de precio dinámico para una receta con todas las opciones
   const calculatePriceFor = (
     recipe: ProductRecipe,
@@ -328,7 +341,9 @@ export const PublicWebQuoter: React.FC<Props> = ({
     blindId: string,
     mosquitero: boolean,
     tj: boolean,
-    sides: { top: boolean; bottom: boolean; left: boolean; right: boolean }
+    sides: { top: boolean; bottom: boolean; left: boolean; right: boolean },
+    tjProfileId?: string,
+    tjRecipeId?: string
   ): number => {
     const isTablillaRecipe =
       recipe.visualType === "tablilla" ||
@@ -407,6 +422,8 @@ export const PublicWebQuoter: React.FC<Props> = ({
         mosquitero,
         tapajuntas: tj,
         tapajuntasSides: sides,
+        tapajuntasProfileId: tjProfileId || undefined,
+        tapajuntasRecipeId: tjRecipeId || undefined,
       },
     };
 
@@ -493,7 +510,9 @@ export const PublicWebQuoter: React.FC<Props> = ({
       selectedBlindPanelId,
       withMosquitero,
       withTJ,
-      tjSides
+      tjSides,
+      selectedTapajuntasProfileId,
+      selectedTapajuntasRecipeId
     );
   }, [
     customizingRecipe,
@@ -510,6 +529,8 @@ export const PublicWebQuoter: React.FC<Props> = ({
     withMosquitero,
     withTJ,
     tjSides,
+    selectedTapajuntasProfileId,
+    selectedTapajuntasRecipeId,
   ]);
 
   // Abrir configurador para una receta
@@ -531,6 +552,8 @@ export const PublicWebQuoter: React.FC<Props> = ({
     setTablillaMode(isTablillaRecipe ? "completa" : "vidrio");
     setWithMosquitero(false);
     setWithTJ(false);
+    setSelectedTapajuntasProfileId("");
+    setSelectedTapajuntasRecipeId("");
     setTjSides({ top: true, bottom: true, left: true, right: true });
     setCustomizingRecipe(recipe);
   };
@@ -638,6 +661,8 @@ export const PublicWebQuoter: React.FC<Props> = ({
         mosquitero: withMosquitero,
         tapajuntas: withTJ,
         tapajuntasSides: tjSides,
+        tapajuntasProfileId: withTJ ? selectedTapajuntasProfileId || undefined : undefined,
+        tapajuntasRecipeId: withTJ ? selectedTapajuntasRecipeId || undefined : undefined,
       },
     };
 
@@ -1676,15 +1701,31 @@ export const PublicWebQuoter: React.FC<Props> = ({
                       <input
                         type="checkbox"
                         checked={withTJ}
-                        onChange={(e) => setWithTJ(e.target.checked)}
-                        className="w-4 h-4 text-sky-600 rounded-md focus:ring-sky-500 cursor-pointer"
+                        disabled={!withTJ && compatibleTapajuntasOptions.length === 0}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          if (checked) {
+                            const firstOpt = compatibleTapajuntasOptions[0];
+                            if (!firstOpt) return;
+                            setWithTJ(true);
+                            setSelectedTapajuntasProfileId(firstOpt.profile.id);
+                            setSelectedTapajuntasRecipeId(firstOpt.recipe.id);
+                          } else {
+                            setWithTJ(false);
+                            setSelectedTapajuntasProfileId("");
+                            setSelectedTapajuntasRecipeId("");
+                          }
+                        }}
+                        className="w-4 h-4 text-sky-600 rounded-md focus:ring-sky-500 cursor-pointer disabled:opacity-40"
                       />
                       <div>
                         <span className="text-xs font-black text-slate-800 uppercase block">
                           Sistema de Tapajuntas (TJ)
                         </span>
                         <span className="text-[10px] text-slate-400">
-                          Contramarcos perimetrales para terminación de pared
+                          {compatibleTapajuntasOptions.length > 0
+                            ? `Contramarcos compatibles con ${customizingRecipe?.line || "esta línea"}`
+                            : `Sin tapajuntas suplementarios cargados para ${customizingRecipe?.line || "esta línea"}`}
                         </span>
                       </div>
                     </label>
@@ -1696,9 +1737,47 @@ export const PublicWebQuoter: React.FC<Props> = ({
                     )}
                   </div>
 
-                  {/* Lados de Tapajuntas (TOP, BOT, LEF, RIG) */}
+                  {/* Selector de tapajuntas filtrado por línea + Lados (TOP, BOT, LEF, RIG) */}
                   {withTJ && (
-                    <div className="space-y-2 pt-2 border-t border-slate-200">
+                    <div className="space-y-3 pt-2 border-t border-slate-200">
+                      {compatibleTapajuntasOptions.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[10px] font-black uppercase text-slate-500 block">
+                            Modelo de Tapajuntas ({customizingRecipe?.line}):
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                            {compatibleTapajuntasOptions.map((opt) => {
+                              const active =
+                                selectedTapajuntasProfileId === opt.profile.id &&
+                                (!selectedTapajuntasRecipeId ||
+                                  selectedTapajuntasRecipeId === opt.recipe.id);
+                              return (
+                                <button
+                                  key={opt.optionId}
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedTapajuntasProfileId(opt.profile.id);
+                                    setSelectedTapajuntasRecipeId(opt.recipe.id);
+                                  }}
+                                  className={`p-2 rounded-xl border text-left transition-all ${
+                                    active
+                                      ? "bg-sky-50 border-sky-500 text-sky-900"
+                                      : "bg-white border-slate-200 text-slate-600 hover:border-sky-300"
+                                  }`}
+                                >
+                                  <div className="text-[10px] font-black uppercase truncate">
+                                    {opt.profile.code} • {opt.profile.detail}
+                                  </div>
+                                  <div className="text-[9px] text-slate-400 truncate">
+                                    {opt.recipe.name} ({opt.recipe.line})
+                                  </div>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       <div className="flex items-center justify-between">
                         <span className="text-[10px] font-black uppercase text-slate-500">
                           Lados con Tapajuntas:

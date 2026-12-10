@@ -354,6 +354,8 @@ export interface QuoteItem {
     mosquitero: boolean;
     mosquiteroRecipeId?: string;
     tapajuntas: boolean;
+    tapajuntasProfileId?: string;
+    tapajuntasRecipeId?: string;
     tapajuntasSides: {
       top: boolean;
       bottom: boolean;

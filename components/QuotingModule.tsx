@@ -75,6 +75,10 @@ import {
   getDVHExtras,
   filterDVHProfiles,
 } from "../services/dvhHelper";
+import {
+  getTapajuntasOptionsForOpening,
+  resolveSelectedTapajuntasProfile,
+} from "../services/tapajuntasHelper";
 import { RecipeIllustrationPreview } from "./ProductRecipeEditor";
 const TJ_LINE_COLOR = "rgba(15, 23, 42, 0.6)";
 export interface Segment {
@@ -1694,6 +1698,7 @@ const QuotingModule: React.FC<Props> = ({
   const [showBreakdownModal, setShowBreakdownModal] = useState(false);
   const [showCouplingModal, setShowCouplingModal] = useState(false);
   const [showMosquiteroModal, setShowMosquiteroModal] = useState(false);
+  const [showTapajuntasModal, setShowTapajuntasModal] = useState(false);
   const [recipeFilter, setRecipeFilter] = useState<string>("TODOS");
   const [isManualDim, setIsManualDim] = useState(false);
   const [showSlatSelector, setShowSlatSelector] = useState(false);
@@ -1710,6 +1715,50 @@ const QuotingModule: React.FC<Props> = ({
   const [quotingMode, setQuotingMode] = useState<
     "Completa" | "Solo Marcos" | "Solo Hojas"
   >("Completa");
+
+  const firstOpeningRecipe = useMemo(() => {
+    const firstMod = modules[0];
+    return firstMod ? recipes.find((r) => r.id === firstMod.recipeId) : undefined;
+  }, [modules, recipes]);
+
+  const compatibleTapajuntasOptions = useMemo(
+    () => getTapajuntasOptionsForOpening(recipes, aluminum, firstOpeningRecipe),
+    [recipes, aluminum, firstOpeningRecipe],
+  );
+
+  const activeTapajuntasResolution = useMemo(
+    () =>
+      resolveSelectedTapajuntasProfile(
+        extras,
+        firstOpeningRecipe,
+        recipes,
+        aluminum,
+      ),
+    [extras, firstOpeningRecipe, recipes, aluminum],
+  );
+
+  // Si cambia la línea de abertura y había un tapajuntas seleccionado incompatible, limpiarlo
+  useEffect(() => {
+    if (!extras.tapajuntas || !extras.tapajuntasProfileId) return;
+    const stillCompatible = compatibleTapajuntasOptions.some(
+      (opt) =>
+        opt.profile.id === extras.tapajuntasProfileId &&
+        (!extras.tapajuntasRecipeId || opt.recipe.id === extras.tapajuntasRecipeId),
+    );
+    if (!stillCompatible) {
+      setExtras((prev) => ({
+        ...prev,
+        tapajuntas: false,
+        tapajuntasProfileId: undefined,
+        tapajuntasRecipeId: undefined,
+      }));
+    }
+  }, [
+    compatibleTapajuntasOptions,
+    extras.tapajuntas,
+    extras.tapajuntasProfileId,
+    extras.tapajuntasRecipeId,
+  ]);
 
   useEffect(() => {
     if (onEditingChange) {
@@ -2220,6 +2269,8 @@ const QuotingModule: React.FC<Props> = ({
       mosquitero: false,
       tapajuntas: false,
       tapajuntasSides: { top: true, bottom: true, left: true, right: true },
+      tapajuntasProfileId: undefined,
+      tapajuntasRecipeId: undefined,
       mirrorShape: "recto",
       frostedFilm: false,
       polishedEdge: false,
@@ -2406,8 +2457,11 @@ const QuotingModule: React.FC<Props> = ({
       cProfile?.thickness ?? couplingDeduction ?? 0,
     );
     const firstRecipe = recipes.find((r) => r.id === validModules[0]?.recipeId);
-    const tjProfile = aluminum.find(
-      (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
+    const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
+      extras,
+      firstRecipe,
+      recipes,
+      aluminum,
     );
     const tjSizePx = Number(tjProfile?.thickness || 40) * safePxPerMm; // 1. Recolección de segmentos de contorno real
     const perimeterSegments: Segment[] = []; // Calculamos los límites absolutos del conjunto para identificar los extremos globales
@@ -3308,9 +3362,18 @@ const QuotingModule: React.FC<Props> = ({
               <div className="space-y-1">
                 <div
                   className="flex items-center gap-2 cursor-pointer group bg-white p-1.5 rounded-lg border border-sky-100/50 shadow-sm transition-all hover:border-sky-200"
-                  onClick={() =>
-                    setExtras({ ...extras, tapajuntas: !extras.tapajuntas })
-                  }
+                  onClick={() => {
+                    if (extras.tapajuntas) {
+                      setExtras({
+                        ...extras,
+                        tapajuntas: false,
+                        tapajuntasProfileId: undefined,
+                        tapajuntasRecipeId: undefined,
+                      });
+                    } else {
+                      setShowTapajuntasModal(true);
+                    }
+                  }}
                 >
                   <Frame
                     size={14}
@@ -3324,6 +3387,7 @@ const QuotingModule: React.FC<Props> = ({
                     Sistema de Tapajuntas
                   </span>
                   <button
+                    type="button"
                     className={`w-9 h-5 rounded-full p-0.5 transition-all ${extras.tapajuntas ? "bg-sky-600 shadow-lg shadow-sky-100 " : "bg-slate-300 "}`}
                   >
                     <div
@@ -3332,16 +3396,41 @@ const QuotingModule: React.FC<Props> = ({
                   </button>
                 </div>
                 {extras.tapajuntas && (
-                  <div className="grid grid-cols-4 gap-2 mt-0.5 animate-in fade-in slide-in-from-top-1">
-                    {["top", "bottom", "left", "right"].map((side) => (
+                  <div className="space-y-1.5 mt-0.5 animate-in fade-in slide-in-from-top-1">
+                    <div className="flex items-center justify-between gap-2 bg-sky-50/80 border border-sky-100 rounded-lg px-2 py-1">
+                      <div className="min-w-0">
+                        <p className="text-[9px] font-black text-sky-900 uppercase truncate">
+                          {activeTapajuntasResolution.profile
+                            ? `${activeTapajuntasResolution.profile.code} • ${activeTapajuntasResolution.profile.detail}`
+                            : "Sin perfil suplementario asignado"}
+                        </p>
+                        {activeTapajuntasResolution.recipe && (
+                          <p className="text-[8px] font-bold text-sky-600 uppercase truncate">
+                            {activeTapajuntasResolution.recipe.line} —{" "}
+                            {activeTapajuntasResolution.recipe.name}
+                          </p>
+                        )}
+                      </div>
                       <button
-                        key={side}
-                        onClick={() => toggleTJSide(side as any)}
-                        className={`py-1 rounded-lg text-[8px] font-black uppercase border-2 transition-all ${extras.tapajuntasSides[side as keyof typeof extras.tapajuntasSides] ? "bg-sky-600 border-sky-700 text-white shadow-md" : "bg-white border-slate-100 text-slate-400 hover:border-sky-200"}`}
+                        type="button"
+                        onClick={() => setShowTapajuntasModal(true)}
+                        className="shrink-0 px-2 py-1 rounded-md bg-white border border-sky-200 text-[8px] font-black uppercase text-sky-700 hover:bg-sky-600 hover:text-white transition-colors"
                       >
-                        {side.substring(0, 3)}
+                        Cambiar
                       </button>
-                    ))}
+                    </div>
+                    <div className="grid grid-cols-4 gap-2">
+                      {["top", "bottom", "left", "right"].map((side) => (
+                        <button
+                          key={side}
+                          type="button"
+                          onClick={() => toggleTJSide(side as any)}
+                          className={`py-1 rounded-lg text-[8px] font-black uppercase border-2 transition-all ${extras.tapajuntasSides[side as keyof typeof extras.tapajuntasSides] ? "bg-sky-600 border-sky-700 text-white shadow-md" : "bg-white border-slate-100 text-slate-400 hover:border-sky-200"}`}
+                        >
+                          {side.substring(0, 3)}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -3810,6 +3899,118 @@ const QuotingModule: React.FC<Props> = ({
             </div>
             <button
               onClick={() => setShowMosquiteroModal(false)}
+              className="w-full py-4 text-xs font-black text-slate-400 uppercase tracking-widest hover:text-slate-600 transition-colors"
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
+      {showTapajuntasModal && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-950/40 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-white w-full max-w-lg rounded-[2.5rem] p-8 shadow-2xl border-2 border-sky-100 text-center space-y-6 max-h-[85vh] overflow-y-auto">
+            <div className="w-16 h-16 bg-sky-100 rounded-2xl flex items-center justify-center text-sky-600 mx-auto shadow-lg">
+              <Frame size={32} />
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-xl font-black uppercase text-slate-800 tracking-tighter">
+                Elegir Tapajuntas
+              </h3>
+              <p className="text-[10px] text-slate-500 font-bold uppercase tracking-wide">
+                Línea de abertura:{" "}
+                <span className="text-sky-700 font-black">
+                  {firstOpeningRecipe?.line || "Sin línea definida"}
+                </span>
+                {firstOpeningRecipe?.name ? ` • ${firstOpeningRecipe.name}` : ""}
+              </p>
+              <p className="text-[9px] text-slate-400 font-bold uppercase">
+                Filtrado exclusivo desde recetas suplementarias compatibles
+              </p>
+            </div>
+
+            {compatibleTapajuntasOptions.length > 0 ? (
+              <div className="space-y-3 text-left">
+                {compatibleTapajuntasOptions.map((opt) => {
+                  const isSelected =
+                    extras.tapajuntas &&
+                    extras.tapajuntasProfileId === opt.profile.id &&
+                    (!extras.tapajuntasRecipeId ||
+                      extras.tapajuntasRecipeId === opt.recipe.id);
+                  return (
+                    <button
+                      key={opt.optionId}
+                      type="button"
+                      onClick={() => {
+                        setExtras({
+                          ...extras,
+                          tapajuntas: true,
+                          tapajuntasProfileId: opt.profile.id,
+                          tapajuntasRecipeId: opt.recipe.id,
+                        });
+                        setShowTapajuntasModal(false);
+                      }}
+                      className={`w-full text-left border-2 p-4 rounded-2xl transition-all shadow-sm group flex items-center gap-3 ${
+                        isSelected
+                          ? "bg-sky-50 border-sky-500 ring-2 ring-sky-200"
+                          : "bg-slate-50 border-slate-200 hover:border-sky-500 hover:bg-sky-50"
+                      }`}
+                    >
+                      <div
+                        className={`w-12 h-12 rounded-xl flex items-center justify-center font-black text-xs shadow-sm border shrink-0 transition-colors ${
+                          isSelected
+                            ? "bg-sky-600 text-white border-sky-700"
+                            : "bg-white text-sky-700 border-slate-100 group-hover:bg-sky-600 group-hover:text-white"
+                        }`}
+                      >
+                        {opt.profile.code}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-black uppercase tracking-wide text-slate-800 truncate">
+                            {opt.profile.detail}
+                          </h4>
+                          {isSelected && (
+                            <CheckCircle
+                              size={16}
+                              className="text-sky-600 shrink-0"
+                            />
+                          )}
+                        </div>
+                        <p className="text-[9px] font-bold text-sky-700 uppercase mt-0.5 truncate">
+                          {opt.recipe.line} • {opt.recipe.name}
+                        </p>
+                        <p className="text-[9px] font-bold text-slate-400 uppercase mt-0.5">
+                          Solape: {Number(opt.profile.thickness || 0)} mm •{" "}
+                          {Number(opt.profile.weightPerMeter || 0).toFixed(3)} kg/m
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl p-5 text-left space-y-2">
+                <p className="text-xs font-black uppercase text-amber-900">
+                  No hay tapajuntas suplementarios para{" "}
+                  {firstOpeningRecipe?.line || "esta línea"}
+                </p>
+                <p className="text-[11px] font-semibold text-amber-800 leading-relaxed">
+                  Los tapajuntas dentro de las recetas base no se tienen en cuenta. Para habilitar uno aquí, ve a{" "}
+                  <span className="font-black">
+                    Recetas / Sistemas → Nueva Complementaria → Contramarco / Tapajuntas Perimetral
+                  </span>{" "}
+                  y asigna la línea correspondiente (por ej.{" "}
+                  <span className="font-black">
+                    {firstOpeningRecipe?.line || "Aluar / Hydro"}
+                  </span>
+                  ).
+                </p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setShowTapajuntasModal(false)}
               className="w-full py-4 text-xs font-black text-slate-400 uppercase tracking-widest hover:text-slate-600 transition-colors"
             >
               Cancelar

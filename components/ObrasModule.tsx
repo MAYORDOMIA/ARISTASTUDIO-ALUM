@@ -29,6 +29,7 @@ import {
   evaluateAssembledMosquiteroProfileCut,
   formatCompositeName,
 } from "../services/calculator";
+import { resolveSelectedTapajuntasProfile } from "../services/tapajuntasHelper";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 interface Props {
   items: QuoteItem[];
@@ -223,6 +224,11 @@ const ObrasModule: React.FC<Props> = ({
           
           const pDef = aluminum.find((a) => a.id === rp.profileId);
           if (!pDef) return;
+          const isTJ =
+            role.includes("tapa") ||
+            String(pDef.code || "").toUpperCase().includes("TJ") ||
+            pDef.id === recipe.defaultTapajuntasProfileId;
+          if (isTJ) return;
           let cutLen = evaluateFormula(rp.formula, modW, modH);
           let finalQty = rp.quantity;
 
@@ -651,25 +657,17 @@ const ObrasModule: React.FC<Props> = ({
           }
         }
       });
-      // Lógica de Tapajuntas
+      // Lógica de Tapajuntas (exclusiva de recetas suplementarias)
       if (item.extras.tapajuntas && validModules.length > 0) {
         const firstRecipe = recipes.find(
           (r) => r.id === validModules[0].recipeId,
         );
-        let tjProfile = aluminum.find(
-          (p) => p.id === firstRecipe?.defaultTapajuntasProfileId,
+        const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
+          item.extras,
+          firstRecipe,
+          recipes,
+          aluminum,
         );
-        if (!tjProfile && firstRecipe) {
-          const tjRef = firstRecipe.profiles.find((p) => p.role === "Tapajuntas");
-          if (tjRef) tjProfile = aluminum.find((p) => p.id === tjRef.profileId);
-        }
-        if (!tjProfile) {
-          tjProfile = aluminum.find(
-            (p) =>
-              p.code.toUpperCase().includes("TJ") ||
-              p.detail.toLowerCase().includes("tapajunta"),
-          );
-        }
         if (tjProfile) {
           const tjThick = Number(tjProfile.thickness || 30);
           const { top, bottom, left, right } = item.extras.tapajuntasSides;
