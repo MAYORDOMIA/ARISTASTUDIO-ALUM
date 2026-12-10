@@ -18,6 +18,7 @@ export interface GlobalConfig {
   mamparaExtraIncrement: number;
   webQuoterConfig?: WebQuoterConfig;
   webQuoterPlanActive?: boolean;
+  profileImageVersions?: Record<string, string>;
 }
 
 export interface WebQuoterConfig {

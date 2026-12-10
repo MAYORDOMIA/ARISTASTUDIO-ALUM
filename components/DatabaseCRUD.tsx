@@ -22,6 +22,9 @@ import {
   Unlock,
   ShieldAlert,
   X,
+  Image as ImageIcon,
+  Copy,
+  Check,
 } from "lucide-react";
 import {
   AluminumProfile,
@@ -47,6 +50,16 @@ import {
   MaterialCategory,
   MaterialUsageInfo,
 } from "../services/materialUsage";
+import {
+  uploadProfileImage,
+  deleteProfileImage,
+  exportProfileImagesManifest,
+  distributeProfileImagesToUsers,
+  normalizeProfileImagesPayload,
+  SUPABASE_PROFILE_STORAGE_SQL,
+  PROFILE_IMAGE_BUCKET,
+} from "../services/profileImageService";
+import { ProfileImageThumb } from "./ProfileImageThumb";
 interface Props {
   aluminum: AluminumProfile[];
   setAluminum: (data: AluminumProfile[]) => void;
@@ -92,6 +105,65 @@ const DatabaseCRUD: React.FC<Props> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [showAddModal, setShowAddModal] = useState(false);
   const [newElement, setNewElement] = useState<any>({});
+  const [imgRefreshTick, setImgRefreshTick] = useState(0);
+  const [uploadingProfileCode, setUploadingProfileCode] = useState<string | null>(null);
+  const [profileImageModalItem, setProfileImageModalItem] = useState<AluminumProfile | null>(null);
+  const [profileImageStatusMsg, setProfileImageStatusMsg] = useState<string | null>(null);
+  const [storageSetupHelp, setStorageSetupHelp] = useState<{
+    error?: string;
+    reason: "bucket" | "rls";
+  } | null>(null);
+  const [copiedSql, setCopiedSql] = useState(false);
+  const [pendingAddImageFile, setPendingAddImageFile] = useState<File | null>(null);
+
+  const handleUploadProfileImage = async (code: string, file: File) => {
+    setUploadingProfileCode(code);
+    setProfileImageStatusMsg(null);
+    try {
+      const res = await uploadProfileImage({
+        code,
+        file,
+        userId: session?.user?.id,
+      });
+      if (res.ok) {
+        setImgRefreshTick((t) => t + 1);
+        const kb = ((res.sizeBytes || 0) / 1024).toFixed(1);
+        setProfileImageStatusMsg(
+          `Imagen guardada (${kb} KB WebP${res.storedLocally ? " en navegador" : ""}).`,
+        );
+      } else if (res.needsBucketSetup || res.needsRlsSetup) {
+        setStorageSetupHelp({
+          error: res.error,
+          reason: res.needsBucketSetup ? "bucket" : "rls",
+        });
+      } else {
+        setProfileImageStatusMsg(res.error || "No se pudo subir la imagen.");
+      }
+    } catch (err: any) {
+      setProfileImageStatusMsg(err?.message || "Error al procesar la imagen.");
+    } finally {
+      setUploadingProfileCode(null);
+    }
+  };
+
+  const handleDeleteProfileImage = async (code: string) => {
+    setUploadingProfileCode(code);
+    setProfileImageStatusMsg(null);
+    try {
+      const res = await deleteProfileImage({
+        code,
+        userId: session?.user?.id,
+      });
+      if (res.ok) {
+        setImgRefreshTick((t) => t + 1);
+        setProfileImageStatusMsg("Imagen eliminada.");
+      } else {
+        setProfileImageStatusMsg(res.error || "No se pudo eliminar la imagen.");
+      }
+    } finally {
+      setUploadingProfileCode(null);
+    }
+  };
 
   // Protección de materiales asignados a recetas o presupuestos
   const usageIndex = useMemo(
@@ -348,6 +420,7 @@ const DatabaseCRUD: React.FC<Props> = ({
       };
     }
     setNewElement(initialFields);
+    setPendingAddImageFile(null);
     setShowAddModal(true);
   };
 
@@ -368,6 +441,9 @@ const DatabaseCRUD: React.FC<Props> = ({
 
     if (activeSubTab === "aluminum") {
       setAluminum([...aluminum, itemToAdd]);
+      if (pendingAddImageFile && itemToAdd.code) {
+        void handleUploadProfileImage(itemToAdd.code, pendingAddImageFile);
+      }
     } else if (activeSubTab === "glasses") {
       setGlasses([...glasses, itemToAdd]);
     } else if (activeSubTab === "accessories") {
@@ -380,6 +456,7 @@ const DatabaseCRUD: React.FC<Props> = ({
       setBlindPanels([...blindPanels, itemToAdd]);
     }
 
+    setPendingAddImageFile(null);
     setShowAddModal(false);
   };
   const filter = (val: any) =>
@@ -651,7 +728,11 @@ const DatabaseCRUD: React.FC<Props> = ({
       `BACKUP_ARISTA_SISTEMAS_${new Date().toISOString().split("T")[0]}.xlsx`,
     );
   };
-  const handleExportToJSON = () => {
+  const handleExportToJSON = async () => {
+    const profileImages = await exportProfileImagesManifest(
+      aluminum,
+      session?.user?.id,
+    );
     const backupData = {
       aluminum,
       glasses,
@@ -661,6 +742,7 @@ const DatabaseCRUD: React.FC<Props> = ({
       treatments,
       recipes,
       quotes,
+      ...(Object.keys(profileImages).length > 0 ? { profileImages } : {}),
       version: "2.0",
       timestamp: new Date().toISOString(),
     };
@@ -686,7 +768,7 @@ const DatabaseCRUD: React.FC<Props> = ({
   const processJSONImport = (wantsOverwrite: boolean) => {
     if (!pendingImportFile) return;
     const reader = new FileReader();
-    reader.onload = (evt) => {
+    reader.onload = async (evt) => {
       try {
         const imported = JSON.parse(evt.target?.result as string);
         const mergeArrays = (existing: any[], incoming: any[]) => {
@@ -713,6 +795,17 @@ const DatabaseCRUD: React.FC<Props> = ({
           setTreatments(mergeArrays(treatments, imported.treatments));
         if (imported.recipes) {
           setRecipes(mergeArrays(recipes, imported.recipes));
+        }
+        const importedImages = normalizeProfileImagesPayload(
+          imported.profileImages || imported.imagenesPerfiles || imported.imagenes,
+        );
+        if (importedImages && session?.user?.id) {
+          await distributeProfileImagesToUsers({
+            targetUserIds: [session.user.id],
+            sourceUserId: session.user.id,
+            manifest: importedImages,
+          });
+          setImgRefreshTick((t) => t + 1);
         }
         setShowImportModal(false);
         setPendingImportFile(null); // We use a small visual toast instead of alert, or just
@@ -995,6 +1088,7 @@ const DatabaseCRUD: React.FC<Props> = ({
         return (
           <TableWrapper
             headers={[
+              "Imagen",
               "Cód. Perfil",
               "Descripción",
               "Peso (KG/M)",
@@ -1027,6 +1121,34 @@ const DatabaseCRUD: React.FC<Props> = ({
                     key={item.id}
                     className={`row-style group ${usage.inUse ? "bg-amber-50/15" : ""}`}
                   >
+                    <td className="cell-style">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileImageStatusMsg(null);
+                          setProfileImageModalItem(item);
+                        }}
+                        title="Subir o ver imagen de sección del perfil"
+                        className="w-10 h-10 rounded-xl border border-slate-200 bg-white hover:border-sky-400 hover:bg-sky-50/50 flex items-center justify-center overflow-hidden transition-all shadow-xs"
+                      >
+                        {uploadingProfileCode === item.code ? (
+                          <RefreshCw size={14} className="text-sky-600 animate-spin" />
+                        ) : (
+                          <ProfileImageThumb
+                            code={item.code}
+                            userId={session?.user?.id}
+                            refreshTick={imgRefreshTick}
+                            className="w-9 h-9 flex items-center justify-center"
+                            fallback={
+                              <ImageIcon
+                                size={15}
+                                className="text-slate-300 group-hover:text-sky-500 transition-colors"
+                              />
+                            }
+                          />
+                        )}
+                      </button>
+                    </td>
                     <td className="cell-style">
                       <div className="flex items-center gap-1.5">
                         <input
@@ -2682,6 +2804,31 @@ const DatabaseCRUD: React.FC<Props> = ({
                       </div>
                     )}
                   </div>
+                  <div className="md:col-span-2 p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[10px] font-black uppercase tracking-wider text-slate-700">
+                        Imagen de Sección (Opcional)
+                      </p>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        {pendingAddImageFile
+                          ? `${pendingAddImageFile.name} (se comprimirá a WebP ~4 KB)`
+                          : "Se comprime automáticamente a WebP liviano para Supabase Storage"}
+                      </p>
+                    </div>
+                    <label className="shrink-0 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-sky-500 text-[10px] font-black uppercase text-sky-700 cursor-pointer transition-colors flex items-center gap-1.5">
+                      <ImageIcon size={13} />
+                      <span>{pendingAddImageFile ? "Cambiar" : "Elegir"}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0] || null;
+                          setPendingAddImageFile(f);
+                        }}
+                      />
+                    </label>
+                  </div>
                 </div>
               )}
 
@@ -3420,6 +3567,172 @@ const DatabaseCRUD: React.FC<Props> = ({
                 className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-black text-[10px] uppercase tracking-widest shadow-lg shadow-amber-500/20 transition-all"
               >
                 Entiendo, Aplicar Excel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE IMAGEN DE SECCIÓN DE PERFIL (WEBP LIVIANO EN STORAGE) */}
+      {profileImageModalItem && (
+        <div className="fixed inset-0 bg-slate-950/65 backdrop-blur-sm flex items-center justify-center z-[130] p-4">
+          <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-md overflow-hidden border-2 border-sky-100 animate-in zoom-in-95 duration-150">
+            <div className="p-6 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+              <div className="min-w-0">
+                <h3 className="text-sm font-black text-slate-900 uppercase tracking-widest truncate">
+                  Perfil {profileImageModalItem.code}
+                </h3>
+                <p className="text-[10px] font-bold text-slate-500 uppercase truncate mt-0.5">
+                  {profileImageModalItem.detail}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setProfileImageModalItem(null)}
+                className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 transition-colors"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-5">
+              <div className="w-48 h-48 mx-auto rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/60 flex items-center justify-center p-3 overflow-hidden">
+                <ProfileImageThumb
+                  code={profileImageModalItem.code}
+                  userId={session?.user?.id}
+                  refreshTick={imgRefreshTick}
+                  className="w-full h-full flex items-center justify-center"
+                  fallback={
+                    <div className="text-center space-y-2 text-slate-400">
+                      <ImageIcon size={36} className="mx-auto opacity-40" />
+                      <p className="text-[10px] font-black uppercase tracking-wider">
+                        Sin imagen asignada
+                      </p>
+                    </div>
+                  }
+                />
+              </div>
+
+              <div className="text-center space-y-1">
+                <p className="text-[10px] font-bold text-slate-500">
+                  La imagen se optimiza automáticamente a{" "}
+                  <span className="text-sky-700 font-black">WebP (180 px, ~4 KB)</span>{" "}
+                  sin ocupar espacio en la base SQL.
+                </p>
+                {profileImageStatusMsg && (
+                  <p className="text-[11px] font-black text-sky-700 bg-sky-50 border border-sky-100 rounded-xl px-3 py-2">
+                    {profileImageStatusMsg}
+                  </p>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <label className="flex-1 py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-black text-[10px] uppercase tracking-widest text-center cursor-pointer transition-all shadow-md flex items-center justify-center gap-2">
+                  {uploadingProfileCode === profileImageModalItem.code ? (
+                    <>
+                      <RefreshCw size={14} className="animate-spin" />
+                      Comprimiendo...
+                    </>
+                  ) : (
+                    <>
+                      <Upload size={14} />
+                      Subir / Cambiar Imagen
+                    </>
+                  )}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    disabled={uploadingProfileCode === profileImageModalItem.code}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) {
+                        void handleUploadProfileImage(profileImageModalItem.code, f);
+                      }
+                    }}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  disabled={uploadingProfileCode === profileImageModalItem.code}
+                  onClick={() =>
+                    void handleDeleteProfileImage(profileImageModalItem.code)
+                  }
+                  className="py-3 px-4 rounded-xl border border-slate-200 hover:border-rose-300 hover:bg-rose-50 text-slate-500 hover:text-rose-600 font-black text-[10px] uppercase tracking-widest transition-all"
+                >
+                  Quitar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL GUÍA PARA CREAR BUCKET DE STORAGE EN SUPABASE */}
+      {storageSetupHelp && (
+        <div className="fixed inset-0 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center z-[140] p-4">
+          <div className="bg-white rounded-[2rem] shadow-2xl w-full max-w-xl overflow-hidden border-2 border-amber-300 animate-in zoom-in-95 duration-150">
+            <div className="p-6 border-b border-amber-100 bg-amber-50 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-amber-950 uppercase tracking-widest">
+                    Configurar Bucket "{PROFILE_IMAGE_BUCKET}" en Supabase
+                  </h3>
+                  <p className="text-[10px] font-bold text-amber-700 uppercase">
+                    {storageSetupHelp.reason === "bucket"
+                      ? "Falta crear el bucket de Storage"
+                      : "Faltan permisos de escritura (RLS) en Storage"}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStorageSetupHelp(null)}
+                className="p-2 rounded-xl text-amber-700 hover:bg-amber-100"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 space-y-4 text-xs text-slate-600">
+              <p className="leading-relaxed">
+                Para guardar miniaturas livianas sin ocupar espacio en tu base SQL, ejecuta este script una sola vez en{" "}
+                <strong>Supabase → SQL Editor</strong>:
+              </p>
+              <div className="relative">
+                <pre className="bg-slate-900 text-slate-100 rounded-2xl p-4 text-[10px] font-mono overflow-x-auto leading-relaxed">
+                  {SUPABASE_PROFILE_STORAGE_SQL}
+                </pre>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(SUPABASE_PROFILE_STORAGE_SQL);
+                    setCopiedSql(true);
+                    setTimeout(() => setCopiedSql(false), 2000);
+                  }}
+                  className="absolute top-3 right-3 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white text-[10px] font-black uppercase flex items-center gap-1.5 border border-slate-700"
+                >
+                  {copiedSql ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedSql ? "Copiado" : "Copiar SQL"}
+                </button>
+              </div>
+              {storageSetupHelp.error && (
+                <p className="text-[10px] font-mono text-rose-600 bg-rose-50 border border-rose-100 rounded-xl px-3 py-2">
+                  Detalle: {storageSetupHelp.error}
+                </p>
+              )}
+            </div>
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setStorageSetupHelp(null)}
+                className="px-6 py-2.5 rounded-xl bg-slate-900 text-white font-black text-[10px] uppercase tracking-widest hover:bg-slate-800"
+              >
+                Entendido
               </button>
             </div>
           </div>

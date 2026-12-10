@@ -81,6 +81,7 @@ import {
   getTapajuntasRecipeDisplayName,
 } from "../services/tapajuntasHelper";
 import { RecipeIllustrationPreview } from "./ProductRecipeEditor";
+import { ProfileImageThumb } from "./ProfileImageThumb";
 const TJ_LINE_COLOR = "rgba(15, 23, 42, 0.6)";
 export interface Segment {
   x1: number;
@@ -1645,6 +1646,7 @@ interface Props {
   onEditingChange?: (isEditing: boolean) => void;
   currentWorkItems: QuoteItem[];
   setCurrentWorkItems: React.Dispatch<React.SetStateAction<QuoteItem[]>>;
+  userId?: string;
 }
 const QuotingModule: React.FC<Props> = ({
   triggerAction,
@@ -1664,6 +1666,7 @@ const QuotingModule: React.FC<Props> = ({
   onEditingChange,
   currentWorkItems,
   setCurrentWorkItems,
+  userId,
 }) => {
   const [totalWidth, setTotalWidth] = useState(1500);
   const [totalHeight, setTotalHeight] = useState(1100);
@@ -1713,9 +1716,16 @@ const QuotingModule: React.FC<Props> = ({
   const [isGlobalHandrailSelection, setIsGlobalHandrailSelection] =
     useState(false);
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [hasProfileThumb, setHasProfileThumb] = useState(false);
+  const [isProfileImageExpanded, setIsProfileImageExpanded] = useState(false);
   const [quotingMode, setQuotingMode] = useState<
     "Completa" | "Solo Marcos" | "Solo Hojas"
   >("Completa");
+
+  useEffect(() => {
+    setHasProfileThumb(false);
+    setIsProfileImageExpanded(false);
+  }, [editingModuleId]);
 
   const firstOpeningRecipe = useMemo(() => {
     const firstMod = modules[0];
@@ -4459,11 +4469,55 @@ const QuotingModule: React.FC<Props> = ({
                         </div>
                         {currentModForEdit.recipeId && (() => {
                           const r = recipes.find(x => x.id === currentModForEdit.recipeId);
-                          return r ? (
-                            <div className="w-16 h-16 bg-white border border-slate-200 rounded-xl p-1 shrink-0 flex items-center justify-center shadow-inner overflow-hidden">
-                              <RecipeIllustrationPreview visualType={r.visualType || ""} />
+                          if (!r) return null;
+                          const activeAlt =
+                            currentModForEdit.leafAlternative ||
+                            (currentModForEdit.isDVH ? "B" : "A");
+                          const priorityScore = (roleRaw?: string) => {
+                            const rl = (roleRaw || "").toLowerCase();
+                            if (rl.includes("marco") || rl.includes("jamba") || rl.includes("dintel") || rl.includes("umbral")) return 0;
+                            if (rl.includes("hoja") || rl.includes("zocalo") || rl.includes("zócalo")) return 1;
+                            return 2;
+                          };
+                          const mainProfile = [...(r.profiles || [])]
+                            .filter((rp) => {
+                              const rl = (rp.role || "").toLowerCase();
+                              if (rl.includes("tapa")) return false;
+                              if (rp.alternative && rp.alternative !== activeAlt) return false;
+                              return true;
+                            })
+                            .sort((a, b) => priorityScore(a.role) - priorityScore(b.role))
+                            .map((rp) => aluminum.find((a) => a.id === rp.profileId))
+                            .find(Boolean);
+
+                          return (
+                            <div className="flex items-center gap-2 shrink-0">
+                              <div className="w-16 h-16 bg-white border border-slate-200 rounded-xl p-1 shrink-0 flex items-center justify-center shadow-inner overflow-hidden">
+                                <RecipeIllustrationPreview visualType={r.visualType || ""} />
+                              </div>
+                              {mainProfile && (
+                                <button
+                                  type="button"
+                                  onClick={() => setIsProfileImageExpanded((v) => !v)}
+                                  title={`Perfil ${mainProfile.code} (tocar para ampliar)`}
+                                  className={
+                                    hasProfileThumb
+                                      ? `${isProfileImageExpanded ? "w-28 h-28" : "w-16 h-16"} bg-white border border-slate-200 rounded-xl p-1 shrink-0 flex items-center justify-center shadow-inner overflow-hidden transition-all`
+                                      : "w-px h-px opacity-0 overflow-hidden pointer-events-none shrink-0"
+                                  }
+                                >
+                                  <ProfileImageThumb
+                                    key={`${currentModForEdit.id}_${mainProfile.code}`}
+                                    code={mainProfile.code}
+                                    userId={userId}
+                                    eager
+                                    className="w-full h-full flex items-center justify-center"
+                                    onHasImageChange={(has) => setHasProfileThumb(has)}
+                                  />
+                                </button>
+                              )}
                             </div>
-                          ) : null;
+                          );
                         })()}
                       </div>
                     </div>

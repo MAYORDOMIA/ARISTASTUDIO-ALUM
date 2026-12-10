@@ -1,4 +1,9 @@
 import { supabase } from "./supabaseClient";
+import {
+  distributeProfileImagesToUsers,
+  normalizeProfileImagesPayload,
+  pullProfileImagesVersionsFromMaster,
+} from "../../services/profileImageService";
 
 /**
  * SERVICIO DE MIGRACIÓN DEFINITIVO
@@ -39,6 +44,9 @@ export const normalizeBulkJsonPayload = (raw: any): Record<string, any> => {
   const dvhInputs = pickArray("dvhInputs", "dvh");
   const quotes = pickArray("quotes", "presupuestos");
   const config = pickObject("config", "configuracion", "globalConfig");
+  const profileImages = normalizeProfileImagesPayload(
+    pickObject("profileImages", "imagenesPerfiles", "imagenes"),
+  );
 
   if (aluminum !== undefined) normalized.aluminum = aluminum;
   if (glasses !== undefined) normalized.glasses = glasses;
@@ -49,6 +57,7 @@ export const normalizeBulkJsonPayload = (raw: any): Record<string, any> => {
   if (dvhInputs !== undefined) normalized.dvhInputs = dvhInputs;
   if (quotes !== undefined) normalized.quotes = quotes;
   if (config !== undefined) normalized.config = config;
+  if (profileImages !== undefined) normalized.profileImages = profileImages;
 
   return normalized;
 };
@@ -190,7 +199,11 @@ function dedupeByMasterRef(rows: any[]): any[] {
 }
 
 // Guardar datos masivos para el usuario activo
-export const saveBulkData = async (userId: string, rawData: any) => {
+export const saveBulkData = async (
+  userId: string,
+  rawData: any,
+  sourceUserId?: string,
+) => {
   const data = normalizeBulkJsonPayload(rawData);
   const {
     aluminum,
@@ -201,6 +214,7 @@ export const saveBulkData = async (userId: string, rawData: any) => {
     blindPanels,
     dvhInputs,
     config,
+    profileImages,
   } = data;
 
   const errors: string[] = [];
@@ -340,6 +354,17 @@ export const saveBulkData = async (userId: string, rawData: any) => {
   }
 
   await Promise.all(tasks);
+
+  if (profileImages && Object.keys(profileImages).length > 0) {
+    const imgRes = await distributeProfileImagesToUsers({
+      targetUserIds: [userId],
+      sourceUserId,
+      manifest: profileImages,
+    });
+    if (imgRes.errors.length > 0) {
+      errors.push(...imgRes.errors);
+    }
+  }
 
   return { success: errors.length === 0, errors };
 };
@@ -496,6 +521,11 @@ export const pullUpdatesFromMaster = async (userId: string) => {
         }
       }
     }
+  }
+
+  const imgSync = await pullProfileImagesVersionsFromMaster(userId);
+  if (imgSync.synced > 0) {
+    addedCount += imgSync.synced;
   }
 
   return { success: errors.length === 0, added: addedCount, errors };

@@ -40,6 +40,7 @@ import {
   wipeUserInventory,
   saveBulkData,
 } from "./src/services/migrationService";
+import { syncProfileImageVersionsFromConfig } from "./services/profileImageService";
 import {
   GlobalConfig,
   AluminumProfile,
@@ -409,7 +410,10 @@ const App: React.FC = () => {
     if (parsed.dvhInputs) setDvhInputs(parsed.dvhInputs);
     if (parsed.treatments) setTreatments(parsed.treatments);
     if (parsed.recipes) setRecipes(parsed.recipes);
-    if (parsed.config) setConfig(parsed.config);
+    if (parsed.config) {
+      setConfig(parsed.config);
+      syncProfileImageVersionsFromConfig(parsed.config.profileImageVersions);
+    }
     if (parsed.quotes) setQuotes(parsed.quotes);
     if (parsed.customVisualTypes)
       setCustomVisualTypes(parsed.customVisualTypes);
@@ -1491,6 +1495,7 @@ const App: React.FC = () => {
               onRecipeChange={setCurrentRecipeId}
               currentWorkItems={currentWorkItems}
               setCurrentWorkItems={setCurrentWorkItems}
+              userId={session?.user?.id}
             />
           </div>
           <div className={activeTab === "obras" ? "h-full" : "hidden"}>

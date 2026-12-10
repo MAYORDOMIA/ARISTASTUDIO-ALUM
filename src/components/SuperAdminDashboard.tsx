@@ -2,6 +2,11 @@ import React, { useEffect, useState, useRef } from "react";
 import { supabase } from "../services/supabaseClient";
 import { saveBulkData, applyBulkPriceIncrease, BulkPriceIncreaseResult, normalizeBulkJsonPayload } from "../services/migrationService";
 import {
+  listBucketProfileImages,
+  distributeProfileImagesToUsers,
+  ProfileImageManifest,
+} from "../../services/profileImageService";
+import {
   ShieldCheck,
   UserCheck,
   UserX,
@@ -30,6 +35,7 @@ import {
   Package,
   Search,
   CheckCircle2,
+  Image as ImageIcon,
 } from "lucide-react";
 interface Announcement {
   id: string;
@@ -96,8 +102,11 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     paneles: true,
     dvh: true,
     tratamientos: true,
+    imagenes: true,
     config: false,
   });
+  const [masterProfileImages, setMasterProfileImages] = useState<ProfileImageManifest>({});
+  const [isSyncingImages, setIsSyncingImages] = useState(false);
   const [availableLines, setAvailableLines] = useState<string[]>([]);
   const [selectedLines, setSelectedLines] = useState<string[]>([]);
   const [selectedUsers, setSelectedUsers] = useState<string[]>([]);
@@ -135,9 +144,16 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
   const [logsError, setLogsError] = useState<string | null>(null);
   const [loadingLogs, setLoadingLogs] = useState(false);
 
+  const refreshMasterImages = async () => {
+    const manifest = await listBucketProfileImages(currentUserId);
+    setMasterProfileImages(manifest);
+    return manifest;
+  };
+
   useEffect(() => {
     fetchProfiles();
-  }, []);
+    refreshMasterImages();
+  }, [currentUserId]);
   const fetchAnnouncements = async () => {
     setLoadingAnnouncements(true);
     setAnnouncementsError(null);
@@ -646,6 +662,11 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       try {
         const rawJson = JSON.parse(e.target?.result as string);
         const jsonData = normalizeBulkJsonPayload(rawJson);
+        const bucketImages = await refreshMasterImages();
+        const combinedImagesCount = Object.keys({
+          ...bucketImages,
+          ...(jsonData.profileImages || {}),
+        }).length;
 
         setBulkData(jsonData);
 
@@ -658,7 +679,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         setAvailableLines(uniqueLines);
         setSelectedLines(uniqueLines);
 
-        // Activar automáticamente solo las bases que realmente vienen en el JSON para no borrar bases no incluidas
+        // Activar automáticamente solo las bases que realmente vienen en el JSON (más imágenes disponibles)
         setSelectedCategories({
           recetas: Array.isArray(jsonData.recipes) && jsonData.recipes.length > 0,
           perfiles: Array.isArray(jsonData.aluminum) && jsonData.aluminum.length > 0,
@@ -667,6 +688,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
           paneles: Array.isArray(jsonData.blindPanels) && jsonData.blindPanels.length > 0,
           dvh: Array.isArray(jsonData.dvhInputs) && jsonData.dvhInputs.length > 0,
           tratamientos: Array.isArray(jsonData.treatments) && jsonData.treatments.length > 0,
+          imagenes: combinedImagesCount > 0,
           config: Boolean(jsonData.config && typeof jsonData.config === "object"),
         });
       } catch (err) {
@@ -679,6 +701,12 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
   const handleBulkInjection = async () => {
     if (!bulkData || selectedUsers.length === 0) return;
+
+    const mergedImagesManifest: ProfileImageManifest = {
+      ...masterProfileImages,
+      ...(bulkData.profileImages || {}),
+    };
+    const mergedImagesCount = Object.keys(mergedImagesManifest).length;
 
     const dataToInject: any = {};
     if (selectedCategories.perfiles && Array.isArray(bulkData.aluminum)) {
@@ -702,6 +730,9 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     if (selectedCategories.config && bulkData.config && typeof bulkData.config === "object") {
       dataToInject.config = bulkData.config;
     }
+    if (selectedCategories.imagenes && mergedImagesCount > 0) {
+      dataToInject.profileImages = mergedImagesManifest;
+    }
     if (selectedCategories.recetas && Array.isArray(bulkData.recipes)) {
       dataToInject.recipes =
         availableLines.length > 0
@@ -719,6 +750,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
     if (dataToInject.dvhInputs) categoriesSummary.push(`• DVH: ${dataToInject.dvhInputs.length}`);
     if (dataToInject.accessories) categoriesSummary.push(`• Accesorios: ${dataToInject.accessories.length}`);
     if (dataToInject.treatments) categoriesSummary.push(`• Tratamientos: ${dataToInject.treatments.length}`);
+    if (dataToInject.profileImages) categoriesSummary.push(`• Imágenes de Perfiles: ${mergedImagesCount}`);
     if (dataToInject.config) categoriesSummary.push(`• Configuración Global`);
 
     if (categoriesSummary.length === 0) {
@@ -743,7 +775,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
 
       for (const userId of selectedUsers) {
         const userEmail = profiles.find((p) => p.id === userId)?.email || userId;
-        const result = await saveBulkData(userId, dataToInject);
+        const result = await saveBulkData(userId, dataToInject, currentUserId);
         if (result.success) {
           successCount++;
         } else {
@@ -770,6 +802,47 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
       alert("Error durante la inyección: " + (error?.message || error));
     } finally {
       setIsDeploying(false);
+    }
+  };
+
+  const handleSyncProfileImagesOnly = async () => {
+    if (selectedUsers.length === 0) {
+      alert("Selecciona al menos un usuario destinatario en la lista.");
+      return;
+    }
+    const manifest = await refreshMasterImages();
+    const imgCount = Object.keys(manifest).length;
+    if (imgCount === 0) {
+      alert("No hay imágenes de perfiles cargadas todavía en tu catálogo.");
+      return;
+    }
+    if (
+      !confirm(
+        `¿Enviar/sincronizar las ${imgCount} imágenes de perfiles disponibles a ${selectedUsers.length} usuario(s)?\n\nNo modifica precios ni recetas.`
+      )
+    ) {
+      return;
+    }
+    setIsSyncingImages(true);
+    try {
+      const res = await distributeProfileImagesToUsers({
+        targetUserIds: selectedUsers,
+        sourceUserId: currentUserId,
+        manifest,
+      });
+      if (currentUserId && selectedUsers.includes(currentUserId) && onCurrentUserDataUpdated) {
+        onCurrentUserDataUpdated();
+      }
+      if (res.errors.length === 0) {
+        alert(`¡Listo! Se sincronizaron ${imgCount} imágenes de perfiles en ${res.updatedUsers} usuario(s).`);
+      } else {
+        alert(
+          `Sincronización completada con advertencias en ${res.updatedUsers} usuario(s):\n\n` +
+            res.errors.slice(0, 6).join("\n")
+        );
+      }
+    } finally {
+      setIsSyncingImages(false);
     }
   };
 
@@ -860,13 +933,14 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         if (Array.isArray(jsonData.accessories)) loadedSummary.push(`Accesorios: ${jsonData.accessories.length}`);
         if (Array.isArray(jsonData.treatments)) loadedSummary.push(`Tratamientos: ${jsonData.treatments.length}`);
         if (Array.isArray(jsonData.recipes)) loadedSummary.push(`Recetas: ${jsonData.recipes.length}`);
+        if (jsonData.profileImages) loadedSummary.push(`Imágenes de perfiles: ${Object.keys(jsonData.profileImages).length}`);
         if (jsonData.config && typeof jsonData.config === "object") loadedSummary.push("Configuración");
 
         if (loadedSummary.length === 0) {
           throw new Error("El archivo JSON no contiene ninguna base de datos reconocida.");
         }
 
-        const result = await saveBulkData(uploadUserId, jsonData);
+        const result = await saveBulkData(uploadUserId, jsonData, currentUserId);
 
         await fetchProfiles();
         if (currentUserId && uploadUserId === currentUserId && onCurrentUserDataUpdated) {
@@ -1308,7 +1382,37 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               </div>
             </div>
 
-            {/* 3. INYECCIÓN DE ARCHIVO MAESTRO JSON */}
+            {/* 3. SINCRONIZACIÓN DIRECTA DE IMÁGENES DE PERFILES */}
+            <div className="border-t border-slate-200 pt-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50/70 border border-slate-200 rounded-2xl p-4">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <ImageIcon size={18} />
+                </div>
+                <div>
+                  <h3 className="text-xs font-black text-slate-800 uppercase tracking-widest">
+                    Imágenes de Perfiles ({Object.keys(masterProfileImages).length} disponibles)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Envía las fotos actuales de perfiles a los usuarios seleccionados para actualizar su caché sin tocar recetas ni precios.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSyncProfileImagesOnly}
+                disabled={isSyncingImages || selectedUsers.length === 0}
+                className="bg-sky-600 hover:bg-sky-700 disabled:bg-slate-300 text-white font-black uppercase text-[11px] tracking-widest px-5 py-3 rounded-xl transition-colors flex items-center gap-2 shrink-0 shadow-sm"
+              >
+                {isSyncingImages ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <ImageIcon size={15} />
+                )}
+                Enviar Imágenes a {selectedUsers.length} Usuario(s)
+              </button>
+            </div>
+
+            {/* 4. INYECCIÓN DE ARCHIVO MAESTRO JSON */}
             <div className="border-t border-slate-200 pt-6 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1316,7 +1420,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                     Inyección de Archivo Maestro JSON (Sobrescribe categorías seleccionadas)
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Usa la misma selección de usuarios de arriba para inyectar recetas, perfiles, accesorios o vidrios desde un respaldo JSON.
+                    Usa la misma selección de usuarios de arriba para inyectar recetas, perfiles, accesorios, vidrios e imágenes desde un respaldo JSON.
                   </p>
                 </div>
               </div>
@@ -1356,6 +1460,7 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         <span>• {bulkData.dvhInputs?.length || 0} DVH</span>
                         <span>• {bulkData.accessories?.length || 0} accesorios</span>
                         <span>• {bulkData.treatments?.length || 0} tratamientos</span>
+                        <span>• {Object.keys({ ...masterProfileImages, ...(bulkData.profileImages || {}) }).length} imágenes</span>
                         {bulkData.config && <span>• Config incluida</span>}
                       </p>
                     </div>
@@ -1476,6 +1581,27 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                         />
                         Tratamientos ({bulkData.treatments?.length || 0})
                       </label>
+
+                      {(() => {
+                        const availableImgCount = Object.keys({
+                          ...masterProfileImages,
+                          ...(bulkData.profileImages || {}),
+                        }).length;
+                        return (
+                          <label className={`flex items-center gap-2 text-sm font-bold ${availableImgCount > 0 ? "text-slate-700 cursor-pointer" : "text-slate-400 cursor-not-allowed"}`}>
+                            <input
+                              type="checkbox"
+                              disabled={availableImgCount === 0}
+                              checked={selectedCategories.imagenes && availableImgCount > 0}
+                              onChange={(e) =>
+                                setSelectedCategories((p) => ({ ...p, imagenes: e.target.checked }))
+                              }
+                              className="w-4 h-4 rounded text-sky-600 cursor-pointer"
+                            />
+                            Imágenes de Perfiles ({availableImgCount})
+                          </label>
+                        );
+                      })()}
 
                       {bulkData.config && typeof bulkData.config === "object" && (
                         <label className="flex items-center gap-2 text-sm font-bold text-slate-700 cursor-pointer">
