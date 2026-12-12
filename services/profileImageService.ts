@@ -392,30 +392,41 @@ export const listBucketProfileImages = async (
 
   const listFolder = async (folder: string) => {
     try {
-      const { data, error } = await supabase.storage
-        .from(PROFILE_IMAGE_BUCKET)
-        .list(folder, { limit: 1000, sortBy: { column: "name", order: "asc" } });
-      if (error || !Array.isArray(data)) return;
-
-      data.forEach((item: any) => {
-        if (!item?.name || !item.id) return; // Saltar subcarpetas (id null)
-        const baseName = String(item.name).replace(/\.(webp|png|jpg|jpeg)$/i, "");
-        const key = normalizeProfileImageKey(baseName);
-        if (!key) return;
-        const storagePath = folder ? `${folder}/${item.name}` : item.name;
-        const { data: pub } = supabase.storage
+      const pageSize = 1000;
+      let offset = 0;
+      while (true) {
+        const { data, error } = await supabase.storage
           .from(PROFILE_IMAGE_BUCKET)
-          .getPublicUrl(storagePath);
-        const updatedTs = item.updated_at
-          ? String(new Date(item.updated_at).getTime())
-          : undefined;
-        manifest[key] = {
-          key,
-          storagePath,
-          publicUrl: pub?.publicUrl,
-          version: versions[key] || updatedTs || String(Date.now()),
-        };
-      });
+          .list(folder, {
+            limit: pageSize,
+            offset,
+            sortBy: { column: "name", order: "asc" },
+          });
+        if (error || !Array.isArray(data) || data.length === 0) break;
+
+        data.forEach((item: any) => {
+          if (!item?.name || !item.id) return; // Saltar subcarpetas (id null)
+          const baseName = String(item.name).replace(/\.(webp|png|jpg|jpeg)$/i, "");
+          const key = normalizeProfileImageKey(baseName);
+          if (!key) return;
+          const storagePath = folder ? `${folder}/${item.name}` : item.name;
+          const { data: pub } = supabase.storage
+            .from(PROFILE_IMAGE_BUCKET)
+            .getPublicUrl(storagePath);
+          const updatedTs = item.updated_at
+            ? String(new Date(item.updated_at).getTime())
+            : undefined;
+          manifest[key] = {
+            key,
+            storagePath,
+            publicUrl: pub?.publicUrl,
+            version: versions[key] || updatedTs || String(Date.now()),
+          };
+        });
+
+        if (data.length < pageSize) break;
+        offset += pageSize;
+      }
     } catch {
       // Ignorar si el bucket aún no existe
     }

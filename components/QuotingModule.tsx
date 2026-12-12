@@ -1992,9 +1992,16 @@ const QuotingModule: React.FC<Props> = ({
       (prev || []).map((m) => {
         if (!m) return m;
         const r = recipes.find((rec) => rec.id === m.recipeId);
+        const typeLower = (r?.type || "").toLowerCase();
+        const vtLower = (r?.visualType || "").toLowerCase();
+        const nameLower = (r?.name || "").toLowerCase();
         if (
-          r?.type === "Baranda" ||
-          r?.visualType?.toLowerCase().includes("baranda")
+          typeLower === "baranda" ||
+          typeLower === "mampara" ||
+          vtLower.includes("baranda") ||
+          vtLower.includes("mampara") ||
+          nameLower.includes("baranda") ||
+          nameLower.includes("mampara")
         ) {
           return { ...m, ...data };
         }
@@ -3116,7 +3123,18 @@ const QuotingModule: React.FC<Props> = ({
       const r = recipes.find((rec) => rec.id === m.recipeId);
       return (
         r?.type === "Baranda" ||
-        r?.visualType?.toLowerCase().includes("baranda")
+        r?.visualType?.toLowerCase().includes("baranda") ||
+        r?.name?.toLowerCase().includes("baranda")
+      );
+    });
+  }, [modules, recipes]);
+  const hasMampara = useMemo(() => {
+    return modules.some((m) => {
+      const r = recipes.find((rec) => rec.id === m.recipeId);
+      return (
+        r?.type === "Mampara" ||
+        r?.visualType?.toLowerCase().includes("mampara") ||
+        r?.name?.toLowerCase().includes("mampara")
       );
     });
   }, [modules, recipes]);
@@ -3220,10 +3238,11 @@ const QuotingModule: React.FC<Props> = ({
             />
           </div>
 
-          {hasBaranda && (
+          {(hasBaranda || hasMampara) && (
             <div className="bg-amber-50/50 p-3 rounded-xl border border-amber-100 animate-in slide-in-from-top-2 space-y-3">
               <label className="text-[9px] font-black uppercase text-amber-600 tracking-widest flex items-center gap-2">
-                <Wind size={12} /> Configuración de Baranda
+                <Wind size={12} />{" "}
+                {hasBaranda ? "Configuración de Baranda" : "Configuración de Mampara"}
               </label>
               <div className="flex bg-white p-0.5 rounded-lg border border-slate-200 shadow-sm">
                 <button
@@ -3241,50 +3260,59 @@ const QuotingModule: React.FC<Props> = ({
                   Inclinada
                 </button>
               </div>
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[9px] font-black uppercase text-slate-500 tracking-widest">
-                  Incluir Pasamano
-                </span>
-                <button
-                  onClick={() => {
-                    const hasAnyHandrail = modules.some(
-                      (m) => !!m.handrailProfileId,
-                    );
-                    if (hasAnyHandrail) {
-                      updateAllBarandas({ handrailProfileId: undefined });
-                    } else {
-                      setIsGlobalHandrailSelection(true);
-                      setShowHandrailSelector(true);
-                    }
-                  }}
-                  className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors focus:outline-none ${modules.some((m) => !!m.handrailProfileId) ? "bg-amber-600" : "bg-slate-200 "}`}
-                >
-                  <span
-                    className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${modules.some((m) => !!m.handrailProfileId) ? "translate-x-6" : "translate-x-1"}`}
-                  />
-                </button>
-              </div>
-              {modules.some((m) => !!m.handrailProfileId) && (
-                <button
-                  onClick={() => {
-                    setIsGlobalHandrailSelection(true);
-                    setShowHandrailSelector(true);
-                  }}
-                  className="w-full bg-white border border-amber-200 p-2 rounded-lg text-[8px] font-black text-amber-600 uppercase tracking-widest hover:bg-amber-50 transition-all flex items-center justify-between"
-                >
-                  <div className="flex items-center gap-2">
-                    <Wind size={12} />
-                    <span>
-                      {aluminum.find(
-                        (a) =>
-                          a.id ===
-                          modules.find((m) => !!m.handrailProfileId)
-                            ?.handrailProfileId,
-                      )?.code || "Seleccionar Perfil"}
+              {modules.some((m) => m.handrailType === "inclinada") && (
+                <p className="text-[9px] font-bold text-amber-700 bg-amber-100/70 px-2 py-1 rounded-md">
+                  +1000 mm en ancho de vidrio por desperdicio (en valor y pedidos)
+                </p>
+              )}
+              {hasBaranda && (
+                <>
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[9px] font-black uppercase text-slate-500 tracking-widest">
+                      Incluir Pasamano
                     </span>
+                    <button
+                      onClick={() => {
+                        const hasAnyHandrail = modules.some(
+                          (m) => !!m.handrailProfileId,
+                        );
+                        if (hasAnyHandrail) {
+                          updateAllBarandas({ handrailProfileId: undefined });
+                        } else {
+                          setIsGlobalHandrailSelection(true);
+                          setShowHandrailSelector(true);
+                        }
+                      }}
+                      className={`relative inline-flex h-5 w-10 items-center rounded-full transition-colors focus:outline-none ${modules.some((m) => !!m.handrailProfileId) ? "bg-amber-600" : "bg-slate-200 "}`}
+                    >
+                      <span
+                        className={`inline-block h-3 w-3 transform rounded-full bg-white transition-transform ${modules.some((m) => !!m.handrailProfileId) ? "translate-x-6" : "translate-x-1"}`}
+                      />
+                    </button>
                   </div>
-                  <ChevronRight size={12} />
-                </button>
+                  {modules.some((m) => !!m.handrailProfileId) && (
+                    <button
+                      onClick={() => {
+                        setIsGlobalHandrailSelection(true);
+                        setShowHandrailSelector(true);
+                      }}
+                      className="w-full bg-white border border-amber-200 p-2 rounded-lg text-[8px] font-black text-amber-600 uppercase tracking-widest hover:bg-amber-50 transition-all flex items-center justify-between"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Wind size={12} />
+                        <span>
+                          {aluminum.find(
+                            (a) =>
+                              a.id ===
+                              modules.find((m) => !!m.handrailProfileId)
+                                ?.handrailProfileId,
+                          )?.code || "Seleccionar Perfil"}
+                        </span>
+                      </div>
+                      <ChevronRight size={12} />
+                    </button>
+                  )}
+                </>
               )}
             </div>
           )}
@@ -3309,7 +3337,10 @@ const QuotingModule: React.FC<Props> = ({
                 <span className="text-lg font-mono font-black text-white leading-none tracking-tighter">
                   $
                   {Math.round(
-                    (liveBreakdown.materialCost + liveBreakdown.laborCost) *
+                    (liveBreakdown.materialCost +
+                      liveBreakdown.laborCost +
+                      (liveBreakdown.handrailExtraCost || 0) +
+                      (liveBreakdown.mamparaExtraCost || 0)) *
                       quantity,
                   ).toLocaleString()}
                 </span>

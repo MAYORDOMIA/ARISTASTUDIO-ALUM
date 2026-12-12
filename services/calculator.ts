@@ -861,6 +861,24 @@ export const calculateCompositePrice = (
   return { materialCost, totalAluWeight, finalPrice, breakdown };
 };
 
+export const isInclinedGlassModule = (
+  recipe?: ProductRecipe | null,
+  handrailType?: "recta" | "inclinada",
+): boolean => {
+  if (!recipe || handrailType !== "inclinada") return false;
+  const typeLower = (recipe.type || "").toLowerCase();
+  const visualLower = (recipe.visualType || "").toLowerCase();
+  const nameLower = (recipe.name || "").toLowerCase();
+  return (
+    typeLower === "baranda" ||
+    typeLower === "mampara" ||
+    visualLower.includes("baranda") ||
+    visualLower.includes("mampara") ||
+    nameLower.includes("baranda") ||
+    nameLower.includes("mampara")
+  );
+};
+
 export const calculateItemPrice = (
   recipe: ProductRecipe,
   recipes: ProductRecipe[],
@@ -1524,9 +1542,10 @@ export const calculateItemPrice = (
         
   activeAccessories = filterDVHProfiles(activeAccessories, isDVH, dvhCameraId, dvhInputs, accessories) as any[];
 
+  const isInclinedGlass = isInclinedGlassModule(recipe, handrailType);
   const glassPanes: { w: number; h: number }[] = [];
   const getGWForCost = (w: number) =>
-    recipe.type === "Baranda" && handrailType === "inclinada"
+    isInclinedGlass
       ? evaluateFormula(getFormulaW(), w, adjustedH, cols, rows) + 1000
       : evaluateFormula(getFormulaW(), w, adjustedH, cols, rows);
   if (assembledMosqSpec) {
@@ -1573,10 +1592,7 @@ export const calculateItemPrice = (
     effectiveWidths.forEach((wVal) => {
       effectiveHeights.forEach((hVal) => {
         glassPanes.push({
-          w:
-            recipe.type === "Baranda" && handrailType === "inclinada"
-              ? wVal + 1000
-              : wVal,
+          w: isInclinedGlass ? wVal + 1000 : wVal,
           h: hVal,
         });
       });

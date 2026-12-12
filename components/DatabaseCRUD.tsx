@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from "react";
+import React, { useState, useRef, useMemo, useEffect } from "react";
 import {
   Plus,
   Trash2,
@@ -25,6 +25,8 @@ import {
   Image as ImageIcon,
   Copy,
   Check,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 import {
   AluminumProfile,
@@ -115,6 +117,38 @@ const DatabaseCRUD: React.FC<Props> = ({
   } | null>(null);
   const [copiedSql, setCopiedSql] = useState(false);
   const [pendingAddImageFile, setPendingAddImageFile] = useState<File | null>(null);
+  const [aluminumPage, setAluminumPage] = useState(0);
+  const ALUMINUM_PAGE_SIZE = 60;
+
+  useEffect(() => {
+    setAluminumPage(0);
+  }, [search, activeSubTab]);
+
+  const filteredSortedAluminum = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const list = q
+      ? aluminum.filter(
+          (p) =>
+            String(p.code || "").toLowerCase().includes(q) ||
+            String(p.detail || "").toLowerCase().includes(q),
+        )
+      : [...aluminum];
+    return list.sort((a, b) => (a.detail || "").localeCompare(b.detail || ""));
+  }, [aluminum, search]);
+
+  const totalAluminumPages = Math.max(
+    1,
+    Math.ceil(filteredSortedAluminum.length / ALUMINUM_PAGE_SIZE),
+  );
+  const safeAluminumPage = Math.min(aluminumPage, totalAluminumPages - 1);
+  const pagedAluminum = useMemo(
+    () =>
+      filteredSortedAluminum.slice(
+        safeAluminumPage * ALUMINUM_PAGE_SIZE,
+        (safeAluminumPage + 1) * ALUMINUM_PAGE_SIZE,
+      ),
+    [filteredSortedAluminum, safeAluminumPage],
+  );
 
   const handleUploadProfileImage = async (code: string, file: File) => {
     setUploadingProfileCode(code);
@@ -1102,10 +1136,7 @@ const DatabaseCRUD: React.FC<Props> = ({
             ]}
             onAdd={openAddModal}
           >
-            {aluminum
-              .filter((p) => filter(p.code) || filter(p.detail))
-              .sort((a, b) => (a.detail || "").localeCompare(b.detail || ""))
-              .map((item) => {
+            {pagedAluminum.map((item) => {
                 const usage = getUsage(usageIndex, "aluminum", item.id);
                 const isLocked = usage.inUse && !unlockedRowIds[item.id];
                 const ctrlGuard = getProtectedControlProps(
@@ -2480,9 +2511,82 @@ const DatabaseCRUD: React.FC<Props> = ({
             </div>
           </div>
         </div>
+        {activeSubTab === "aluminum" && filteredSortedAluminum.length > 0 && (
+          <div className="px-5 py-2.5 border-b border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+              Mostrando{" "}
+              <span className="text-slate-800">
+                {safeAluminumPage * ALUMINUM_PAGE_SIZE + 1}–
+                {Math.min(
+                  (safeAluminumPage + 1) * ALUMINUM_PAGE_SIZE,
+                  filteredSortedAluminum.length,
+                )}
+              </span>{" "}
+              de{" "}
+              <span className="text-sky-700">{filteredSortedAluminum.length}</span>{" "}
+              perfiles
+              {search.trim() ? ` (filtrados de ${aluminum.length})` : ""}
+            </span>
+            {totalAluminumPages > 1 && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeAluminumPage === 0}
+                  onClick={() => setAluminumPage((p) => Math.max(0, p - 1))}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-black uppercase text-slate-700 hover:border-sky-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                >
+                  <ChevronLeft size={12} /> Anterior
+                </button>
+                <span className="px-2 text-[10px] font-black text-slate-700 tabular-nums">
+                  Pág. {safeAluminumPage + 1} / {totalAluminumPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeAluminumPage >= totalAluminumPages - 1}
+                  onClick={() =>
+                    setAluminumPage((p) => Math.min(totalAluminumPages - 1, p + 1))
+                  }
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-[10px] font-black uppercase text-slate-700 hover:border-sky-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+                >
+                  Siguiente <ChevronRight size={12} />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         <div className="max-h-[64vh] overflow-y-auto custom-scrollbar">
           {renderTable()}
         </div>
+        {activeSubTab === "aluminum" && totalAluminumPages > 1 && (
+          <div className="px-5 py-3 border-t border-slate-100 bg-slate-50/70 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-[10px] font-bold uppercase text-slate-500">
+              {filteredSortedAluminum.length} perfiles en total • {ALUMINUM_PAGE_SIZE} por página
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={safeAluminumPage === 0}
+                onClick={() => setAluminumPage((p) => Math.max(0, p - 1))}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-[10px] font-black uppercase text-slate-700 hover:border-sky-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+              >
+                <ChevronLeft size={12} /> Anterior
+              </button>
+              <span className="px-2 text-[10px] font-black text-slate-700 tabular-nums">
+                Pág. {safeAluminumPage + 1} / {totalAluminumPages}
+              </span>
+              <button
+                type="button"
+                disabled={safeAluminumPage >= totalAluminumPages - 1}
+                onClick={() =>
+                  setAluminumPage((p) => Math.min(totalAluminumPages - 1, p + 1))
+                }
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-[10px] font-black uppercase text-slate-700 hover:border-sky-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+              >
+                Siguiente <ChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
       <style>{` .row-style { border-bottom: 1px solid #e2e8f0; transition: background-color 0.2s; } .dark .row-style { border-bottom: 1px solid #1e293b; } .row-style:hover { background-color: #f8fafc; } .dark .row-style:hover { background-color: #1e293b; } .cell-style { padding: 1rem 1.5rem; vertical-align: middle; font-size: 11px; color: #0f172a; } .dark .cell-style { color: #f1f5f9; } .input-technical { background-color: transparent; width: 100%; outline: none; border: none; font-size: 11px; font-weight: 800; color: #0f172a; } .dark .input-technical { color: #f1f5f9; } .btn-delete { color: #cbd5e1; transition: all 0.2s; padding: 0.5rem; border-radius: 8px; } .btn-delete:hover { color: #ef4444; background-color: #fef2f2; } `}</style>
       {/* WIP: Delete User Modal (Wait, this is DatabaseCRUD, adding wipe modals) */}

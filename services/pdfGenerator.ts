@@ -12,6 +12,7 @@ import {
   Treatment,
   BlindPanel,
   MeasurementModule,
+  CounterSale,
 } from "../types";
 import {
   evaluateFormula,
@@ -22,6 +23,7 @@ import {
   evaluateAssembledMosquiteroProfileCut,
   getAssembledMosquiteroMeshDimensions,
   formatCompositeName,
+  isInclinedGlassModule,
 } from "./calculator";
 import { resolveSelectedTapajuntasProfile } from "./tapajuntasHelper";
 
@@ -103,7 +105,7 @@ const drawGeometricPiece = (
   doc.triangle(bx, by, cx, cy, dx, dy, "F");
 };
 
-const getModuleGlassPanes = (
+export const getModuleGlassPanes = (
   item: QuoteItem,
   mod: any,
   recipe: ProductRecipe,
@@ -217,6 +219,10 @@ const getModuleGlassPanes = (
       ? recipe.dvhFormulaH
       : recipe.glassFormulaH || "H";
 
+  const inclinedGlassExtraW = isInclinedGlassModule(recipe, mod.handrailType)
+    ? 1000
+    : 0;
+
   const getPanesForLeafWidth = (lw: number) => {
     // ---- LÓGICA ESPECIAL PARA PIEL DE VIDRIO ----
     if (recipe.type === "Piel de Vidrio") {
@@ -231,7 +237,7 @@ const getModuleGlassPanes = (
 
       const leafPanes = [];
       for (let i = 0; i < currentCols * currentRows; i++) {
-        leafPanes.push({ w: paneW, h: paneH, isBlind: false });
+        leafPanes.push({ w: paneW + inclinedGlassExtraW, h: paneH, isBlind: false });
       }
       return leafPanes;
     }
@@ -320,7 +326,7 @@ const getModuleGlassPanes = (
     colWidths.forEach((cw) => {
       rowHeights.forEach((rh) => {
         leafPanes.push({
-          w: cw,
+          w: cw + inclinedGlassExtraW,
           h: rh,
           isBlind: mod.blindPanes?.includes(paneGlobalIdx) || false,
         });
@@ -5135,4 +5141,232 @@ export const generateGlassOptimizationPDF = (
     });
   });
   doc.save(`Corte_Vidrios_${quote.clientName}.pdf`);
+};
+
+export const generateCounterSalePDF = (
+  sale: CounterSale,
+  config: GlobalConfig,
+) => {
+  const doc = new jsPDF();
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  let currentY = 15;
+  if (config.companyLogo) {
+    try {
+      const imgProps = doc.getImageProperties(config.companyLogo);
+      const maxW = pageWidth - 40;
+      const maxH = 26;
+      const ratio = Math.min(maxW / imgProps.width, maxH / imgProps.height);
+      const drawW = imgProps.width * ratio;
+      const drawH = imgProps.height * ratio;
+      doc.addImage(
+        config.companyLogo,
+        "PNG",
+        pageWidth / 2 - drawW / 2,
+        currentY,
+        drawW,
+        drawH,
+      );
+      currentY += drawH + 8;
+    } catch {
+      currentY += 4;
+    }
+  }
+
+  doc.setFontSize(15);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    config.companyName || "ARISTASTUDIO ALUM",
+    pageWidth / 2,
+    currentY,
+    { align: "center" },
+  );
+  currentY += 5;
+
+  doc.setFontSize(8);
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `${config.companyAddress || ""} ${config.companyPhone ? `| Tel: ${config.companyPhone}` : ""}`.trim(),
+    pageWidth / 2,
+    currentY,
+    { align: "center" },
+  );
+  currentY += 6;
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(14, currentY, pageWidth - 14, currentY);
+  currentY += 7;
+
+  const docType =
+    sale.documentType ||
+    (String(sale.saleNumber || "").toUpperCase().startsWith("PM-")
+      ? "presupuesto"
+      : String(sale.saleNumber || "").toUpperCase().startsWith("NC-")
+        ? "nota_credito"
+        : "venta");
+
+  if (docType === "presupuesto") {
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(30, 41, 59);
+    doc.text(`PRESUPUESTO N° ${sale.saleNumber}`, 15, currentY);
+    currentY += 6;
+  } else if (docType === "nota_credito") {
+    doc.setFontSize(10);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(180, 83, 9);
+    doc.text(
+      `NOTA DE CRÉDITO POR DEVOLUCIÓN N° ${sale.saleNumber}`,
+      15,
+      currentY,
+    );
+    if (sale.relatedSaleNumber) {
+      doc.setFontSize(8.5);
+      doc.setFont("helvetica", "normal");
+      doc.setTextColor(71, 85, 105);
+      doc.text(`Ref. Venta: ${sale.relatedSaleNumber}`, pageWidth - 15, currentY, {
+        align: "right",
+      });
+    }
+    currentY += 6;
+  }
+
+  doc.setTextColor(30, 41, 59);
+  doc.setFontSize(9);
+  doc.setFont("helvetica", "bold");
+  doc.text(`CLIENTE: ${(sale.clientName || "Consumidor Final").toUpperCase()}`, 15, currentY);
+
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    new Date(sale.createdAt).toLocaleString("es-AR"),
+    pageWidth - 15,
+    currentY,
+    { align: "right" },
+  );
+
+  if (sale.clientPhone) {
+    currentY += 5;
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`TEL: ${sale.clientPhone}`, 15, currentY);
+  }
+  currentY += 7;
+
+  const modeLabel = (item: CounterSale["items"][number]) => {
+    if (item.category === "aluminum") {
+      if (item.saleMode === "barra") return "Barra";
+      if (item.saleMode === "metro") return "Metro (m)";
+      if (item.saleMode === "kg") return "Kg";
+    }
+    if (item.category === "glass") {
+      if (item.saleMode === "plancha") return "Plancha";
+      if (item.saleMode === "corte")
+        return `Corte ${item.cutWidthMm || 0}x${item.cutHeightMm || 0}mm`;
+      return "m²";
+    }
+    return item.stockUnit || "Unid.";
+  };
+
+  const body = sale.items.map((it) => {
+    const specParts = [it.detail];
+    if (it.category === "aluminum") {
+      if (it.line) specParts.push(`Línea: ${it.line}`);
+      if (it.colorName) specParts.push(`Color: ${it.colorName}`);
+    }
+    return [
+      it.code,
+      specParts.join(" | "),
+      modeLabel(it),
+      it.quantity.toString(),
+      `$${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      `$${it.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    ];
+  });
+
+  autoTable(doc, {
+    startY: currentY,
+    head: [["CÓDIGO", "DESCRIPCIÓN / LÍNEA / COLOR", "MODO", "CANT.", "P. UNIT.", "SUBTOTAL"]],
+    body,
+    theme: "grid",
+    headStyles: { fillColor: [30, 41, 59], fontSize: 8 },
+    styles: { fontSize: 8 },
+    columnStyles: {
+      3: { halign: "center" },
+      4: { halign: "right" },
+      5: { halign: "right", fontStyle: "bold" },
+    },
+  });
+
+  currentY = (doc as any).lastAutoTable.finalY + 8;
+
+  const summaryX = pageWidth - 85;
+  doc.setFontSize(9);
+  doc.setFont("helvetica", "normal");
+  doc.setTextColor(71, 85, 105);
+  doc.text("SUBTOTAL:", summaryX, currentY);
+  doc.text(
+    `$${sale.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    pageWidth - 15,
+    currentY,
+    { align: "right" },
+  );
+  currentY += 6;
+
+  if (sale.discountPercentage > 0) {
+    const discAmt = sale.subtotal * (sale.discountPercentage / 100);
+    doc.text(`DESCUENTO (${sale.discountPercentage}%):`, summaryX, currentY);
+    doc.text(
+      `-$${discAmt.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      pageWidth - 15,
+      currentY,
+      { align: "right" },
+    );
+    currentY += 6;
+  }
+
+  if (sale.includeTax && sale.taxRate > 0) {
+    const afterDisc = sale.subtotal * (1 - sale.discountPercentage / 100);
+    const taxAmt = afterDisc * (sale.taxRate / 100);
+    doc.text(`IVA (${sale.taxRate}%):`, summaryX, currentY);
+    doc.text(
+      `$${taxAmt.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      pageWidth - 15,
+      currentY,
+      { align: "right" },
+    );
+    currentY += 6;
+  }
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(summaryX - 4, currentY - 4, 80, 10, "F");
+  doc.setFontSize(11);
+  doc.setFont("helvetica", "bold");
+  doc.setTextColor(15, 23, 42);
+  doc.text(docType === "nota_credito" ? "TOTAL ACREDITADO:" : "TOTAL:", summaryX - (docType === "nota_credito" ? 16 : 0), currentY + 3);
+  doc.text(
+    `$${sale.total.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    pageWidth - 15,
+    currentY + 3,
+    { align: "right" },
+  );
+
+  if (sale.notes) {
+    currentY += 16;
+    doc.setFontSize(8);
+    doc.setFont("helvetica", "italic");
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Observaciones: ${sale.notes}`, 15, currentY);
+  }
+
+  const filePrefix =
+    docType === "presupuesto"
+      ? "Presupuesto_Mostrador"
+      : docType === "nota_credito"
+        ? "Nota_Credito"
+        : "Venta_Mostrador";
+  doc.save(`${filePrefix}_${sale.saleNumber}_${(sale.clientName || "Cliente").replace(/\s+/g, "_")}.pdf`);
 };

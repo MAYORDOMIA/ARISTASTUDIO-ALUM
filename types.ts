@@ -19,6 +19,9 @@ export interface GlobalConfig {
   webQuoterConfig?: WebQuoterConfig;
   webQuoterPlanActive?: boolean;
   profileImageVersions?: Record<string, string>;
+  stockSalesMarginPercentage?: number;
+  stockDeductedQuotes?: Record<string, string>;
+  stockModulePlanActive?: boolean;
 }
 
 export interface WebQuoterConfig {
@@ -380,4 +383,123 @@ export interface Quote {
   totalPrice: number;
   discount?: number; // Descuento en porcentaje
   driveFileUrl?: string; // Google Drive integration
+  stockDeducted?: boolean;
+  stockDeductedAt?: string;
 }
+
+// --- Stock & Ventas Mostrador Types ---
+export type StockCategory = "aluminum" | "glass" | "accessory";
+
+export type StockMovementType =
+  | "entrada"
+  | "venta"
+  | "salida_obra"
+  | "ajuste"
+  | "devolucion";
+
+export type CounterDocumentType = "venta" | "presupuesto" | "nota_credito";
+
+export interface StockItem {
+  id: string;
+  category: StockCategory;
+  itemId: string; // ID del perfil, vidrio o accesorio en el catálogo
+  code: string;
+  detail: string;
+  line: string; // Línea de perfil (Modena, A30, Herrero, etc.) o vacío para vidrios/accesorios
+  colorId: string; // ID de tratamiento/color o 'default'
+  colorName: string; // Nombre del acabado/color
+  quantity: number; // Barras (aluminio), m2 (vidrio), unidades/ml (accesorio)
+  unit: string; // 'barras' | 'm2' | 'un' | 'ml' | 'kg'
+  minStock: number;
+  barLength?: number;
+  weightPerMeter?: number;
+  glassWidth?: number;
+  glassHeight?: number;
+  updatedAt: string;
+}
+
+export interface StockMovement {
+  id: string;
+  stockItemId: string;
+  category: StockCategory;
+  code: string;
+  detail: string;
+  line: string;
+  colorName: string;
+  movementType: StockMovementType;
+  delta: number;
+  previousQty: number;
+  newQty: number;
+  unit: string;
+  note: string;
+  referenceId?: string;
+  createdAt: string;
+}
+
+export type AluminumSaleMode = "barra" | "metro" | "kg";
+export type GlassSaleMode = "plancha" | "corte" | "m2";
+
+export interface CounterSaleItem {
+  id: string;
+  stockItemId?: string;
+  category: StockCategory;
+  itemId: string;
+  code: string;
+  detail: string;
+  line?: string;
+  colorId?: string;
+  colorName?: string;
+  saleMode: AluminumSaleMode | GlassSaleMode | "unidad";
+  quantity: number; // Cantidad ingresada en la modalidad elegida (ej: barras, metros, kg, planchas, cortes, unidades)
+  cutWidthMm?: number;
+  cutHeightMm?: number;
+  barLength?: number;
+  weightPerMeter?: number;
+  stockDeductionQty: number; // Cantidad exacta a descontar en la unidad del StockItem (barras, m2 o un)
+  stockUnit: string;
+  baseCostTotal: number;
+  suggestedUnitPrice: number;
+  unitPrice: number; // Permite edición manual o usa sugerido
+  subtotal: number;
+  isManualPrice?: boolean;
+}
+
+export interface CounterSale {
+  id: string;
+  saleNumber: string;
+  documentType?: CounterDocumentType;
+  relatedSaleId?: string;
+  relatedSaleNumber?: string;
+  restockReturnedItems?: boolean;
+  clientName: string;
+  clientPhone?: string;
+  items: CounterSaleItem[];
+  marginPercentage: number;
+  discountPercentage: number;
+  includeTax: boolean;
+  taxRate: number;
+  subtotal: number;
+  total: number;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface QuoteMaterialRequirement {
+  key: string;
+  category: StockCategory;
+  itemId: string;
+  code: string;
+  detail: string;
+  line: string;
+  colorId: string;
+  colorName: string;
+  requiredQty: number; // En la unidad del StockItem (barras exactas para aluminio, m2 para vidrio, un/ml para accesorio)
+  requiredRoundedBars?: number; // Barras enteras redondeadas hacia arriba (para aluminio)
+  totalMeters?: number; // Metros totales para aluminio
+  barLength?: number;
+  weightPerMeter?: number;
+  glassWidth?: number;
+  glassHeight?: number;
+  unit: string;
+}
+

@@ -13,6 +13,7 @@ import {
   History,
   Briefcase,
   BarChart3,
+  Boxes,
 } from "lucide-react";
 
 export const COLORS = {
@@ -30,6 +31,7 @@ export const MENU_ITEMS = [
   { id: "recipes", label: "Recetas / Sistemas", icon: <Hammer size={20} /> },
   { id: "database", label: "Base de Datos", icon: <Database size={20} /> },
   { id: "config", label: "Ajustes", icon: <Settings size={20} /> },
+  { id: "stock", label: "Stock y Ventas", icon: <Boxes size={20} /> },
 ];
 
 export const DATABASE_TABS = [

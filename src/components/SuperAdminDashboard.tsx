@@ -36,6 +36,7 @@ import {
   Search,
   CheckCircle2,
   Image as ImageIcon,
+  Boxes,
 } from "lucide-react";
 interface Announcement {
   id: string;
@@ -73,6 +74,7 @@ interface Profile {
   dvh_count?: number; // DVH en base de datos
   aluminum_price_per_kg?: number; // Precio aluminio crudo ($/kg)
   web_quoter_enabled?: boolean; // Habilitación del servicio de cotizador web para clientes
+  stock_module_enabled?: boolean; // Habilitación del módulo de Stock y Venta Mostrador
 }
 
 const NO_LINE_KEY = "__SIN_LINEA__";
@@ -357,6 +359,8 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
               : undefined,
           web_quoter_enabled:
             p.web_quoter_enabled || Boolean(configMap[p.id]?.webQuoterPlanActive),
+          stock_module_enabled:
+            p.stock_module_enabled || Boolean(configMap[p.id]?.stockModulePlanActive),
         })),
       );
     }
@@ -558,6 +562,48 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
         p.id === id ? { ...p, web_quoter_enabled: nextVal } : p
       )
     );
+    setToggling(null);
+  };
+
+  const toggleStockModule = async (id: string, currentVal: boolean) => {
+    setToggling(id);
+    const nextVal = !currentVal;
+    try {
+      await supabase
+        .from("perfiles_usuarios")
+        .update({ stock_module_enabled: nextVal })
+        .eq("id", id);
+    } catch (e) {
+      console.warn("Columna stock_module_enabled en perfiles_usuarios:", e);
+    }
+
+    try {
+      const { data: existingConf } = await supabase
+        .from("configuracion_usuario")
+        .select("config_data")
+        .eq("user_id", id)
+        .maybeSingle();
+
+      const currentData = existingConf?.config_data || {};
+      const updatedData = { ...currentData, stockModulePlanActive: nextVal };
+
+      await supabase
+        .from("configuracion_usuario")
+        .upsert([{ user_id: id, config_data: updatedData }], {
+          onConflict: "user_id",
+        });
+    } catch (e) {
+      console.warn("Fallo al actualizar stockModulePlanActive en configuracion_usuario:", e);
+    }
+
+    setProfiles((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, stock_module_enabled: nextVal } : p
+      )
+    );
+    if (id === currentUserId) {
+      onCurrentUserDataUpdated?.();
+    }
     setToggling(null);
   };
 
@@ -1806,6 +1852,21 @@ const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({
                       >
                         <Globe size={14} />
                         Cotizador Web: {profile.web_quoter_enabled ? "Activo" : "Inactivo"}
+                      </button>
+
+                      <button
+                        onClick={() =>
+                          toggleStockModule(profile.id, Boolean(profile.stock_module_enabled))
+                        }
+                        disabled={toggling === profile.id}
+                        className={`h-9 px-3 rounded-lg text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors border ${
+                          profile.stock_module_enabled
+                            ? "bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100"
+                            : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                        }`}
+                      >
+                        <Boxes size={14} />
+                        Stock y Ventas: {profile.stock_module_enabled ? "Activo" : "Inactivo"}
                       </button>
 
                       {!isAdmin && (

@@ -54,6 +54,10 @@ import {
   QuoteItem,
   CustomVisualType,
   isComplementaryRecipe,
+  StockItem,
+  StockMovement,
+  CounterSale,
+  StockCategory,
 } from "./types";
 import { MENU_ITEMS } from "./constants";
 import DatabaseCRUD from "./components/DatabaseCRUD";
@@ -61,10 +65,20 @@ import ProductRecipeEditor from "./components/ProductRecipeEditor";
 import QuotingModule from "./components/QuotingModule";
 import QuotesHistory from "./components/QuotesHistory";
 import ObrasModule from "./components/ObrasModule";
+import StockSalesModule from "./components/StockSalesModule";
 import SuperAdminDashboard from "./src/components/SuperAdminDashboard";
 import Auth from "./src/components/Auth";
 import WebQuoterSettings from "./components/WebQuoterSettings";
 import PublicWebQuoter from "./components/PublicWebQuoter";
+import {
+  buildStockMatchKey,
+  extractQuoteMaterialsForStock,
+  findMatchingStockItem,
+  loadStockSnapshot,
+  normalizeStockLine,
+  syncStockMutationToCloud,
+  writeLocalStock,
+} from "./services/stockService";
 import { supabase, isSupabaseConfigured } from "./src/services/supabaseClient";
 import { logEvent } from "./src/services/logger";
 import { Session } from "@supabase/supabase-js";
@@ -197,6 +211,7 @@ const App: React.FC = () => {
     companyLogo: "",
     handrailExtraIncrement: 0,
     mamparaExtraIncrement: 0,
+    stockSalesMarginPercentage: 35,
   });
   const [aluminum, setAluminum] = useState<AluminumProfile[]>([]);
   const [glasses, setGlasses] = useState<Glass[]>([]);
@@ -216,6 +231,10 @@ const App: React.FC = () => {
     });
   };
   const [quotes, setQuotes] = useState<Quote[]>([]);
+  const [stockItems, setStockItems] = useState<StockItem[]>([]);
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
+  const [counterSales, setCounterSales] = useState<CounterSale[]>([]);
+  const [stockCloudReady, setStockCloudReady] = useState<boolean>(false);
   const isFetchingRef = useRef(false);
   const enableLocalMode = () => {
     const localData = localStorage.getItem("maicol_engine_data_data_v2");
@@ -391,6 +410,486 @@ const App: React.FC = () => {
       supabase.removeChannel(channel);
     };
   }, [session, isDataLoaded]);
+
+  useEffect(() => {
+    if (!isDataLoaded || !session?.user?.id) return;
+    let cancelled = false;
+    loadStockSnapshot(session.user.id).then((res) => {
+      if (cancelled) return;
+      setStockItems(res.items);
+      setStockMovements(res.movements);
+      setCounterSales(res.sales);
+      setStockCloudReady(res.cloudReady);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isDataLoaded, session?.user?.id]);
+
+  const handleAddOrAdjustStock = async (params: {
+    category: StockCategory;
+    itemId: string;
+    code: string;
+    detail: string;
+    line: string;
+    colorId: string;
+    colorName: string;
+    deltaQty: number;
+    unit: string;
+    minStock?: number;
+    barLength?: number;
+    weightPerMeter?: number;
+    glassWidth?: number;
+    glassHeight?: number;
+    movementType: "entrada" | "ajuste";
+    note: string;
+    setExactQty?: boolean;
+  }) => {
+    const now = new Date().toISOString();
+    const existing = findMatchingStockItem(stockItems, {
+      category: params.category,
+      itemId: params.itemId,
+      code: params.code,
+      line: params.line,
+      colorId: params.colorId,
+    });
+    const prevQty = existing?.quantity ?? 0;
+    const nextQty = params.setExactQty
+      ? Math.round(params.deltaQty * 10000) / 10000
+      : Math.round((prevQty + params.deltaQty) * 10000) / 10000;
+    const actualDelta = Math.round((nextQty - prevQty) * 10000) / 10000;
+
+    const updatedItem: StockItem = existing
+      ? {
+          ...existing,
+          code: params.code,
+          detail: params.detail,
+          line:
+            params.category === "aluminum"
+              ? normalizeStockLine(params.line)
+              : "",
+          colorId: params.colorId || "default",
+          colorName: params.colorName || "",
+          quantity: nextQty,
+          unit: params.unit || existing.unit,
+          minStock:
+            params.minStock !== undefined ? params.minStock : existing.minStock,
+          barLength: params.barLength ?? existing.barLength,
+          weightPerMeter: params.weightPerMeter ?? existing.weightPerMeter,
+          glassWidth: params.glassWidth ?? existing.glassWidth,
+          glassHeight: params.glassHeight ?? existing.glassHeight,
+          updatedAt: now,
+        }
+      : {
+          id: `stk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          category: params.category,
+          itemId: params.itemId,
+          code: params.code,
+          detail: params.detail,
+          line:
+            params.category === "aluminum"
+              ? normalizeStockLine(params.line)
+              : "",
+          colorId: params.colorId || "default",
+          colorName: params.colorName || "",
+          quantity: nextQty,
+          unit: params.unit,
+          minStock: params.minStock ?? 0,
+          barLength: params.barLength,
+          weightPerMeter: params.weightPerMeter,
+          glassWidth: params.glassWidth,
+          glassHeight: params.glassHeight,
+          updatedAt: now,
+        };
+
+    const newMovement: StockMovement = {
+      id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      stockItemId: updatedItem.id,
+      category: updatedItem.category,
+      code: updatedItem.code,
+      detail: updatedItem.detail,
+      line: updatedItem.line,
+      colorName: updatedItem.colorName,
+      movementType: params.movementType,
+      delta: actualDelta,
+      previousQty: prevQty,
+      newQty: nextQty,
+      unit: updatedItem.unit,
+      note: params.note,
+      createdAt: now,
+    };
+
+    const nextItems = existing
+      ? stockItems.map((s) => (s.id === existing.id ? updatedItem : s))
+      : [updatedItem, ...stockItems];
+    const nextMovements = [newMovement, ...stockMovements];
+
+    setStockItems(nextItems);
+    setStockMovements(nextMovements);
+    writeLocalStock(session?.user?.id, {
+      items: nextItems,
+      movements: nextMovements,
+      sales: counterSales,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedItems: [updatedItem],
+      newMovements: [newMovement],
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleDeleteStockItem = async (stockItemId: string) => {
+    const nextItems = stockItems.filter((s) => s.id !== stockItemId);
+    setStockItems(nextItems);
+    writeLocalStock(session?.user?.id, {
+      items: nextItems,
+      movements: stockMovements,
+      sales: counterSales,
+    });
+    await syncStockMutationToCloud(session?.user?.id, {
+      deletedItemId: stockItemId,
+    });
+  };
+
+  const handleConfirmCounterSale = async (
+    sale: CounterSale,
+    sourceBudgetId?: string,
+  ) => {
+    const confirmedSale: CounterSale = {
+      ...sale,
+      documentType: "venta",
+    };
+    const now = new Date().toISOString();
+    const workingItemsMap = new Map<string, StockItem>();
+    stockItems.forEach((s) => workingItemsMap.set(s.id, { ...s }));
+    const upsertedMap = new Map<string, StockItem>();
+    const newMovs: StockMovement[] = [];
+
+    confirmedSale.items.forEach((line) => {
+      if (line.stockDeductionQty <= 0) return;
+      const allCurrent = Array.from(workingItemsMap.values());
+      const existing =
+        (line.stockItemId && workingItemsMap.get(line.stockItemId)) ||
+        findMatchingStockItem(allCurrent, {
+          category: line.category,
+          itemId: line.itemId,
+          code: line.code,
+          line: line.line,
+          colorId: line.colorId,
+        });
+      const prevQty = existing?.quantity ?? 0;
+      const newQty =
+        Math.round((prevQty - line.stockDeductionQty) * 10000) / 10000;
+
+      const updated: StockItem = existing
+        ? { ...existing, quantity: newQty, updatedAt: now }
+        : {
+            id: `stk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            category: line.category,
+            itemId: line.itemId,
+            code: line.code,
+            detail: line.detail,
+            line:
+              line.category === "aluminum"
+                ? normalizeStockLine(line.line)
+                : "",
+            colorId: line.colorId || "default",
+            colorName: line.colorName || "",
+            quantity: newQty,
+            unit: line.stockUnit,
+            minStock: 0,
+            barLength: line.barLength,
+            weightPerMeter: line.weightPerMeter,
+            updatedAt: now,
+          };
+
+      workingItemsMap.set(updated.id, updated);
+      upsertedMap.set(updated.id, updated);
+      newMovs.push({
+        id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        stockItemId: updated.id,
+        category: updated.category,
+        code: updated.code,
+        detail: updated.detail,
+        line: updated.line,
+        colorName: updated.colorName,
+        movementType: "venta",
+        delta: -line.stockDeductionQty,
+        previousQty: prevQty,
+        newQty,
+        unit: updated.unit,
+        note: `Venta Mostrador ${confirmedSale.saleNumber} - ${confirmedSale.clientName}`,
+        referenceId: confirmedSale.id,
+        createdAt: now,
+      });
+    });
+
+    const nextItems = Array.from(workingItemsMap.values());
+    const nextMovements = [...newMovs, ...stockMovements];
+    const baseSales = sourceBudgetId
+      ? counterSales.filter((s) => s.id !== sourceBudgetId)
+      : counterSales;
+    const nextSales = [confirmedSale, ...baseSales];
+
+    setStockItems(nextItems);
+    setStockMovements(nextMovements);
+    setCounterSales(nextSales);
+    writeLocalStock(session?.user?.id, {
+      items: nextItems,
+      movements: nextMovements,
+      sales: nextSales,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedItems: Array.from(upsertedMap.values()),
+      newMovements: newMovs,
+      upsertedSale: confirmedSale,
+      deletedSaleId: sourceBudgetId,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleSaveCounterBudget = async (budget: CounterSale) => {
+    const budgetDoc: CounterSale = {
+      ...budget,
+      documentType: "presupuesto",
+    };
+    const exists = counterSales.some((s) => s.id === budgetDoc.id);
+    const nextSales = exists
+      ? counterSales.map((s) => (s.id === budgetDoc.id ? budgetDoc : s))
+      : [budgetDoc, ...counterSales];
+
+    setCounterSales(nextSales);
+    writeLocalStock(session?.user?.id, {
+      items: stockItems,
+      movements: stockMovements,
+      sales: nextSales,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedSale: budgetDoc,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleConfirmCreditNote = async (creditNote: CounterSale) => {
+    const ncDoc: CounterSale = {
+      ...creditNote,
+      documentType: "nota_credito",
+    };
+    const now = new Date().toISOString();
+    const shouldRestock = ncDoc.restockReturnedItems !== false;
+    const workingItemsMap = new Map<string, StockItem>();
+    stockItems.forEach((s) => workingItemsMap.set(s.id, { ...s }));
+    const upsertedMap = new Map<string, StockItem>();
+    const newMovs: StockMovement[] = [];
+
+    if (shouldRestock) {
+      ncDoc.items.forEach((line) => {
+        if (line.stockDeductionQty <= 0) return;
+        const allCurrent = Array.from(workingItemsMap.values());
+        const existing =
+          (line.stockItemId && workingItemsMap.get(line.stockItemId)) ||
+          findMatchingStockItem(allCurrent, {
+            category: line.category,
+            itemId: line.itemId,
+            code: line.code,
+            line: line.line,
+            colorId: line.colorId,
+          });
+        const prevQty = existing?.quantity ?? 0;
+        const newQty =
+          Math.round((prevQty + line.stockDeductionQty) * 10000) / 10000;
+
+        const updated: StockItem = existing
+          ? { ...existing, quantity: newQty, updatedAt: now }
+          : {
+              id: `stk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+              category: line.category,
+              itemId: line.itemId,
+              code: line.code,
+              detail: line.detail,
+              line:
+                line.category === "aluminum"
+                  ? normalizeStockLine(line.line)
+                  : "",
+              colorId: line.colorId || "default",
+              colorName: line.colorName || "",
+              quantity: newQty,
+              unit: line.stockUnit,
+              minStock: 0,
+              barLength: line.barLength,
+              weightPerMeter: line.weightPerMeter,
+              updatedAt: now,
+            };
+
+        workingItemsMap.set(updated.id, updated);
+        upsertedMap.set(updated.id, updated);
+        newMovs.push({
+          id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          stockItemId: updated.id,
+          category: updated.category,
+          code: updated.code,
+          detail: updated.detail,
+          line: updated.line,
+          colorName: updated.colorName,
+          movementType: "devolucion",
+          delta: line.stockDeductionQty,
+          previousQty: prevQty,
+          newQty,
+          unit: updated.unit,
+          note: `NC ${ncDoc.saleNumber}${ncDoc.relatedSaleNumber ? ` (Devolución ${ncDoc.relatedSaleNumber})` : ""} - ${ncDoc.clientName}`,
+          referenceId: ncDoc.id,
+          createdAt: now,
+        });
+      });
+    }
+
+    const nextItems = Array.from(workingItemsMap.values());
+    const nextMovements = [...newMovs, ...stockMovements];
+    const nextSales = [ncDoc, ...counterSales];
+
+    setStockItems(nextItems);
+    setStockMovements(nextMovements);
+    setCounterSales(nextSales);
+    writeLocalStock(session?.user?.id, {
+      items: nextItems,
+      movements: nextMovements,
+      sales: nextSales,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedItems: Array.from(upsertedMap.values()),
+      newMovements: newMovs,
+      upsertedSale: ncDoc,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleDeleteCounterDocument = async (docId: string) => {
+    const nextSales = counterSales.filter((s) => s.id !== docId);
+    setCounterSales(nextSales);
+    writeLocalStock(session?.user?.id, {
+      items: stockItems,
+      movements: stockMovements,
+      sales: nextSales,
+    });
+    await syncStockMutationToCloud(session?.user?.id, {
+      deletedSaleId: docId,
+    });
+  };
+
+  const handleDeductQuoteStock = async (
+    quote: Quote,
+    aluMode: "exact_meters" | "rounded_bars",
+  ) => {
+    const requirements = extractQuoteMaterialsForStock(
+      quote,
+      recipes,
+      aluminum,
+      accessories,
+      glasses,
+      dvhInputs,
+      config,
+      blindPanels,
+      treatments,
+    );
+    if (requirements.length === 0) return;
+
+    const now = new Date().toISOString();
+    const workingMap = new Map<string, StockItem>();
+    stockItems.forEach((s) => workingMap.set(s.id, { ...s }));
+    const upsertedMap = new Map<string, StockItem>();
+    const newMovs: StockMovement[] = [];
+
+    requirements.forEach((req) => {
+      const deductQty =
+        req.category === "aluminum" && aluMode === "rounded_bars"
+          ? req.requiredRoundedBars || req.requiredQty
+          : req.requiredQty;
+      if (deductQty <= 0) return;
+
+      const allCurrent = Array.from(workingMap.values());
+      const existing = findMatchingStockItem(allCurrent, {
+        category: req.category,
+        itemId: req.itemId,
+        code: req.code,
+        line: req.line,
+        colorId: req.colorId,
+      });
+      const prevQty = existing?.quantity ?? 0;
+      const newQty = Math.round((prevQty - deductQty) * 10000) / 10000;
+
+      const updated: StockItem = existing
+        ? { ...existing, quantity: newQty, updatedAt: now }
+        : {
+            id: `stk_${buildStockMatchKey(req.category, req.code || req.itemId, req.line, req.colorId)}_${Date.now()}`,
+            category: req.category,
+            itemId: req.itemId,
+            code: req.code,
+            detail: req.detail,
+            line: req.category === "aluminum" ? req.line : "",
+            colorId: req.colorId || "default",
+            colorName: req.colorName || "",
+            quantity: newQty,
+            unit: req.unit,
+            minStock: 0,
+            barLength: req.barLength,
+            weightPerMeter: req.weightPerMeter,
+            glassWidth: req.glassWidth,
+            glassHeight: req.glassHeight,
+            updatedAt: now,
+          };
+
+      workingMap.set(updated.id, updated);
+      upsertedMap.set(updated.id, updated);
+      newMovs.push({
+        id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        stockItemId: updated.id,
+        category: updated.category,
+        code: updated.code,
+        detail: updated.detail,
+        line: updated.line,
+        colorName: updated.colorName,
+        movementType: "salida_obra",
+        delta: -deductQty,
+        previousQty: prevQty,
+        newQty,
+        unit: updated.unit,
+        note: `Descuento Obra: ${quote.clientName} (${quote.id.substring(0, 8)})`,
+        referenceId: quote.id,
+        createdAt: now,
+      });
+    });
+
+    const nextItems = Array.from(workingMap.values());
+    const nextMovements = [...newMovs, ...stockMovements];
+
+    setStockItems(nextItems);
+    setStockMovements(nextMovements);
+    setQuotes((prev) =>
+      prev.map((q) =>
+        q.id === quote.id
+          ? { ...q, stockDeducted: true, stockDeductedAt: now }
+          : q,
+      ),
+    );
+    setConfig((prev) => ({
+      ...prev,
+      stockDeductedQuotes: {
+        ...(prev.stockDeductedQuotes || {}),
+        [quote.id]: now,
+      },
+    }));
+
+    writeLocalStock(session?.user?.id, {
+      items: nextItems,
+      movements: nextMovements,
+      sales: counterSales,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedItems: Array.from(upsertedMap.values()),
+      newMovements: newMovs,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
   const getDeviceId = () => {
     let id = localStorage.getItem("arista_device_id");
     if (!id) {
@@ -424,6 +923,35 @@ const App: React.FC = () => {
       "Intentando cargar datos desde tablas relacionales industriales...",
     );
     try {
+      const fetchAllUserRows = async (
+        table: string,
+        orderColumn: string,
+        ascending: boolean,
+      ): Promise<{ data: any[] | null; error: any }> => {
+        const pageSize = 1000;
+        const allRows: any[] = [];
+        let from = 0;
+
+        while (true) {
+          const { data, error } = await supabase
+            .from(table)
+            .select("*")
+            .eq("user_id", userId)
+            .order(orderColumn, { ascending })
+            .range(from, from + pageSize - 1);
+
+          if (error) {
+            return { data: null, error };
+          }
+          if (!data || data.length === 0) break;
+          allRows.push(...data);
+          if (data.length < pageSize) break;
+          from += pageSize;
+        }
+
+        return { data: allRows, error: null };
+      };
+
       const [
         aluRes,
         glsRes,
@@ -435,29 +963,14 @@ const App: React.FC = () => {
         quoRes,
         confRes,
       ] = await Promise.all([
-        supabase
-          .from("materiales_perfiles_usuario")
-          .select("*")
-          .eq("user_id", userId)
-          .order("detail", { ascending: true })
-          .limit(50000),
-        supabase
-          .from("materiales_vidrios_usuario")
-          .select("*")
-          .eq("user_id", userId)
-          .order("detail", { ascending: true })
-          .limit(50000),
-        supabase
-          .from("materiales_accesorios_usuario")
-          .select("*")
-          .eq("user_id", userId)
-          .order("detail", { ascending: true })
-          .limit(50000),
-        supabase.from("tratamientos_usuario").select("*").eq("user_id", userId).order("name", { ascending: true }).limit(50000),
-        supabase.from("paneles_usuario").select("*").eq("user_id", userId).order("detail", { ascending: true }).limit(50000),
-        supabase.from("dvh_usuario").select("*").eq("user_id", userId).order("detail", { ascending: true }).limit(50000),
-        supabase.from("recetas_usuario").select("*").eq("user_id", userId).order("name", { ascending: true }).limit(50000),
-        supabase.from("presupuestos").select("*").eq("user_id", userId).order("created_at", { ascending: false }).limit(50000),
+        fetchAllUserRows("materiales_perfiles_usuario", "detail", true),
+        fetchAllUserRows("materiales_vidrios_usuario", "detail", true),
+        fetchAllUserRows("materiales_accesorios_usuario", "detail", true),
+        fetchAllUserRows("tratamientos_usuario", "name", true),
+        fetchAllUserRows("paneles_usuario", "detail", true),
+        fetchAllUserRows("dvh_usuario", "detail", true),
+        fetchAllUserRows("recetas_usuario", "name", true),
+        fetchAllUserRows("presupuestos", "created_at", false),
         supabase
           .from("configuracion_usuario")
           .select("config_data")
@@ -842,9 +1355,15 @@ const App: React.FC = () => {
 
     const saveToLocalStorageSafely = () => {
       const storageKey = "maicol_engine_data_data_v2";
+      const isLargeCloudCatalog =
+        isSupabaseConfigured && Boolean(session?.user?.id) && aluminum.length > 1200;
       const attempts: Array<() => any> = [
-        () => buildLocalPayload(20000, false),
-        () => buildLocalPayload(0, true),
+        ...(isLargeCloudCatalog
+          ? [() => buildLocalPayload(0, true)]
+          : [
+              () => buildLocalPayload(20000, false),
+              () => buildLocalPayload(0, true),
+            ]),
         () => ({
           config:
             config.companyLogo && config.companyLogo.length > 4000
@@ -975,6 +1494,11 @@ const App: React.FC = () => {
     config.webQuoterPlanActive ||
     profile?.web_quoter_enabled
   );
+  const hasStockModule = Boolean(
+    isSuperAdmin ||
+    config.stockModulePlanActive ||
+    profile?.stock_module_enabled
+  );
   if (deviceLimitReached && !isSuperAdmin) {
     return (
       <div className="flex h-screen items-center justify-center bg-[#f1f5f9] p-4">
@@ -1094,7 +1618,9 @@ const App: React.FC = () => {
           </button>
         </div>
         <nav className="flex-1 p-3 space-y-1 overflow-y-auto custom-scrollbar">
-          {MENU_ITEMS.map((item) => (
+          {MENU_ITEMS.filter(
+            (item) => item.id !== "stock" || hasStockModule,
+          ).map((item) => (
             <button
               key={item.id}
               onClick={() => {
@@ -1527,8 +2053,34 @@ const App: React.FC = () => {
               treatments={treatments}
               blindPanels={blindPanels}
               onEditQuote={handleEditQuote}
+              stockItems={hasStockModule ? stockItems : []}
+              onDeductQuoteStock={hasStockModule ? handleDeductQuoteStock : undefined}
             />
           </div>
+          {hasStockModule && (
+            <div className={activeTab === "stock" ? "h-full" : "hidden"}>
+              <StockSalesModule
+                stockItems={stockItems}
+                movements={stockMovements}
+                counterSales={counterSales}
+                cloudReady={stockCloudReady}
+                isSupabaseConfigured={isSupabaseConfigured}
+                aluminum={aluminum}
+                glasses={glasses}
+                accessories={accessories}
+                treatments={treatments}
+                recipes={recipes}
+                config={config}
+                setConfig={setConfig}
+                onAddOrAdjustStock={handleAddOrAdjustStock}
+                onDeleteStockItem={handleDeleteStockItem}
+                onConfirmCounterSale={handleConfirmCounterSale}
+                onSaveCounterBudget={handleSaveCounterBudget}
+                onConfirmCreditNote={handleConfirmCreditNote}
+                onDeleteCounterDocument={handleDeleteCounterDocument}
+              />
+            </div>
+          )}
           {isSuperAdmin && (
             <div className={activeTab === "admin" ? "h-full" : "hidden"}>
               <SuperAdminDashboard
@@ -1613,6 +2165,25 @@ const App: React.FC = () => {
                         }
                       />
                     </div>
+                    {hasStockModule && (
+                      <div className="space-y-0.5">
+                        <label className="text-[8px] font-black text-emerald-600 uppercase tracking-widest px-1">
+                          Margen Venta Stock %
+                        </label>
+                        <input
+                          type="number"
+                          className="w-full bg-emerald-50 border border-emerald-200 p-1 rounded-lg font-mono text-xs font-bold text-emerald-800"
+                          value={config.stockSalesMarginPercentage ?? 35}
+                          onChange={(e) =>
+                            setConfig({
+                              ...config,
+                              stockSalesMarginPercentage:
+                                parseFloat(e.target.value) || 0,
+                            })
+                          }
+                        />
+                      </div>
+                    )}
                     <div className="space-y-0.5">
                       <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">
                         IVA %

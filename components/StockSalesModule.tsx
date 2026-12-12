@@ -1,0 +1,3584 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  AlertTriangle,
+  ArrowDownRight,
+  ArrowUpRight,
+  Boxes,
+  Check,
+  Copy,
+  Database,
+  Download,
+  Edit3,
+  FileText,
+  History,
+  Layers,
+  Package,
+  Percent,
+  Plus,
+  Receipt,
+  RotateCcw,
+  Save,
+  Search,
+  ShoppingCart,
+  Trash2,
+  Wind,
+  X,
+} from "lucide-react";
+import {
+  Accessory,
+  AluminumProfile,
+  AluminumSaleMode,
+  CounterSale,
+  CounterSaleItem,
+  Glass,
+  GlassSaleMode,
+  GlobalConfig,
+  ProductRecipe,
+  StockCategory,
+  StockItem,
+  StockMovement,
+  Treatment,
+} from "../types";
+import {
+  StockCatalogRow,
+  buildMergedInventoryRows,
+  buildStockMatchKey,
+  computeAccessoryCounterSaleLine,
+  computeAluminumCounterSaleLine,
+  computeGlassCounterSaleLine,
+  findMatchingStockItem,
+  getEffectiveStockMargin,
+  getKnownLines,
+  getStockItemDbPricing,
+  inferProfileLinesMap,
+  normalizeBarLengthMeters,
+  normalizeStockLine,
+  refreshCounterSaleCartPrices,
+  resolveCounterDocumentType,
+} from "../services/stockService";
+import { generateCounterSalePDF } from "../services/pdfGenerator";
+
+interface Props {
+  stockItems: StockItem[];
+  movements: StockMovement[];
+  counterSales: CounterSale[];
+  cloudReady: boolean;
+  isSupabaseConfigured: boolean;
+  aluminum: AluminumProfile[];
+  glasses: Glass[];
+  accessories: Accessory[];
+  treatments: Treatment[];
+  recipes: ProductRecipe[];
+  config: GlobalConfig;
+  setConfig: React.Dispatch<React.SetStateAction<GlobalConfig>>;
+  onAddOrAdjustStock: (params: {
+    category: StockCategory;
+    itemId: string;
+    code: string;
+    detail: string;
+    line: string;
+    colorId: string;
+    colorName: string;
+    deltaQty: number;
+    unit: string;
+    minStock?: number;
+    barLength?: number;
+    weightPerMeter?: number;
+    glassWidth?: number;
+    glassHeight?: number;
+    movementType: "entrada" | "ajuste";
+    note: string;
+    setExactQty?: boolean;
+  }) => Promise<void>;
+  onDeleteStockItem: (stockItemId: string) => Promise<void>;
+  onConfirmCounterSale: (
+    sale: CounterSale,
+    sourceBudgetId?: string,
+  ) => Promise<void>;
+  onSaveCounterBudget: (budget: CounterSale) => Promise<void>;
+  onConfirmCreditNote: (creditNote: CounterSale) => Promise<void>;
+  onDeleteCounterDocument: (docId: string) => Promise<void>;
+}
+
+const SQL_SNIPPET = `-- Ejecutar en SQL Editor de Supabase (archivo /stock_schema.sql)
+CREATE TABLE IF NOT EXISTS public.stock_items (
+  id text PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  category text NOT NULL, item_id text NOT NULL, code text NOT NULL DEFAULT '',
+  detail text NOT NULL DEFAULT '', line text DEFAULT '', color_id text DEFAULT '',
+  color_name text DEFAULT '', quantity numeric NOT NULL DEFAULT 0,
+  unit text NOT NULL DEFAULT 'barras', min_stock numeric NOT NULL DEFAULT 0,
+  bar_length numeric, weight_per_meter numeric, glass_width numeric, glass_height numeric,
+  updated_at timestamptz NOT NULL DEFAULT now(), created_at timestamptz NOT NULL DEFAULT now()
+);`;
+
+const ITEMS_PER_PAGE = 50;
+
+const StockSalesModule: React.FC<Props> = ({
+  stockItems,
+  movements,
+  counterSales,
+  cloudReady,
+  isSupabaseConfigured,
+  aluminum,
+  glasses,
+  accessories,
+  treatments,
+  recipes,
+  config,
+  setConfig,
+  onAddOrAdjustStock,
+  onDeleteStockItem,
+  onConfirmCounterSale,
+  onSaveCounterBudget,
+  onConfirmCreditNote,
+  onDeleteCounterDocument,
+}) => {
+  const [subTab, setSubTab] = useState<"inventory" | "pos" | "history">("pos");
+  const [historySubTab, setHistorySubTab] = useState<
+    "sales" | "budgets" | "credit_notes" | "movements"
+  >("sales");
+  const [showSqlModal, setShowSqlModal] = useState(false);
+  const [copiedSql, setCopiedSql] = useState(false);
+
+  // --- Inventario filtros ---
+  const [catFilter, setCatFilter] = useState<"all" | StockCategory>("all");
+  const [lineFilter, setLineFilter] = useState<string>("all");
+  const [colorFilter, setColorFilter] = useState<string>("all");
+  const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [onlyLoadedStock, setOnlyLoadedStock] = useState(false);
+  const [invSearch, setInvSearch] = useState("");
+  const [invPage, setInvPage] = useState(1);
+
+  // --- Modal de Ingreso / Ajuste de Stock ---
+  const [stockModalOpen, setStockModalOpen] = useState(false);
+  const [modalCategory, setModalCategory] = useState<StockCategory>("aluminum");
+  const [modalSearch, setModalSearch] = useState("");
+  const [modalItemId, setModalItemId] = useState("");
+  const [modalLine, setModalLine] = useState("");
+  const [modalCustomLine, setModalCustomLine] = useState("");
+  const [modalColorId, setModalColorId] = useState(treatments[0]?.id || "default");
+  const [modalInputUnitMode, setModalInputUnitMode] = useState<"stock_unit" | "alt_unit">("stock_unit");
+  const [modalQty, setModalQty] = useState<string>("1");
+  const [modalMinStock, setModalMinStock] = useState<string>("2");
+  const [modalMode, setModalMode] = useState<"entrada" | "ajuste_exacto">("entrada");
+  const [modalNote, setModalNote] = useState("Ingreso de mercadería");
+  const [isSubmittingStock, setIsSubmittingStock] = useState(false);
+
+  // --- POS / Venta Mostrador ---
+  const [posCategory, setPosCategory] = useState<StockCategory>("aluminum");
+  const [posSearch, setPosSearch] = useState("");
+  const [posLineFilter, setPosLineFilter] = useState<string>("all");
+  const [posOnlyWithStock, setPosOnlyWithStock] = useState(false);
+  const [posSelectedId, setPosSelectedId] = useState("");
+  const [posLine, setPosLine] = useState("");
+  const [posCustomLine, setPosCustomLine] = useState("");
+  const [posColorId, setPosColorId] = useState(treatments[0]?.id || "default");
+  const [posAluMode, setPosAluMode] = useState<AluminumSaleMode>("barra");
+  const [posGlassMode, setPosGlassMode] = useState<GlassSaleMode>("corte");
+  const [posCutW, setPosCutW] = useState<string>("1000");
+  const [posCutH, setPosCutH] = useState<string>("1000");
+  const [posAccUnit, setPosAccUnit] = useState<string>("un");
+  const [posQty, setPosQty] = useState<string>("1");
+  const [posAllowManualPrice, setPosAllowManualPrice] = useState<boolean>(false);
+  const [posManualPrice, setPosManualPrice] = useState<string>("");
+  const [cart, setCart] = useState<CounterSaleItem[]>([]);
+  const [saleClientName, setSaleClientName] = useState("Consumidor Final");
+  const [saleClientPhone, setSaleClientPhone] = useState("");
+  const [saleDiscountPct, setSaleDiscountPct] = useState<string>("0");
+  const [saleIncludeTax, setSaleIncludeTax] = useState<boolean>(false);
+  const [saleNotes, setSaleNotes] = useState("");
+  const [autoDownloadPdf, setAutoDownloadPdf] = useState(true);
+  const [isSubmittingSale, setIsSubmittingSale] = useState(false);
+  const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
+  const [editingBudgetNumber, setEditingBudgetNumber] = useState<string | null>(null);
+
+  // --- Modal Nota de Crédito por Devolución ---
+  const [ncModalOpen, setNcModalOpen] = useState(false);
+  const [ncSourceType, setNcSourceType] = useState<"from_sale" | "direct">("from_sale");
+  const [ncSourceSaleId, setNcSourceSaleId] = useState<string>("");
+  const [ncReturnQtys, setNcReturnQtys] = useState<Record<string, string>>({});
+  const [ncDirectItems, setNcDirectItems] = useState<CounterSaleItem[]>([]);
+  const [ncDirectCat, setNcDirectCat] = useState<StockCategory>("aluminum");
+  const [ncDirectSearch, setNcDirectSearch] = useState("");
+  const [ncDirectItemId, setNcDirectItemId] = useState("");
+  const [ncDirectLine, setNcDirectLine] = useState("GENERAL");
+  const [ncDirectCustomLine, setNcDirectCustomLine] = useState("");
+  const [ncDirectColorId, setNcDirectColorId] = useState(treatments[0]?.id || "default");
+  const [ncDirectAluMode, setNcDirectAluMode] = useState<AluminumSaleMode>("barra");
+  const [ncDirectQty, setNcDirectQty] = useState("1");
+  const [ncClientName, setNcClientName] = useState("Consumidor Final");
+  const [ncClientPhone, setNcClientPhone] = useState("");
+  const [ncRestock, setNcRestock] = useState(true);
+  const [ncNotes, setNcNotes] = useState("Devolución de material sin uso");
+  const [ncAutoPdf, setNcAutoPdf] = useState(true);
+  const [isSubmittingNc, setIsSubmittingNc] = useState(false);
+
+  const stockMargin = getEffectiveStockMargin(config);
+  const profileLinesMap = useMemo(() => inferProfileLinesMap(recipes), [recipes]);
+  const knownLines = useMemo(
+    () => getKnownLines(recipes, stockItems),
+    [recipes, stockItems],
+  );
+
+  // Mantener los precios del carrito sincronizados con la Base de Datos y el Índice de Stock
+  useEffect(() => {
+    setCart((prev) => {
+      if (prev.length === 0) return prev;
+      const refreshed = refreshCounterSaleCartPrices(prev, {
+        aluminum,
+        glasses,
+        accessories,
+        treatments,
+        config,
+      });
+      const changed = refreshed.some(
+        (it, idx) =>
+          it.unitPrice !== prev[idx].unitPrice ||
+          it.suggestedUnitPrice !== prev[idx].suggestedUnitPrice ||
+          it.baseCostTotal !== prev[idx].baseCostTotal ||
+          it.subtotal !== prev[idx].subtotal,
+      );
+      return changed ? refreshed : prev;
+    });
+  }, [aluminum, glasses, accessories, treatments, config]);
+
+  const confirmedSales = useMemo(
+    () =>
+      counterSales.filter((s) => resolveCounterDocumentType(s) === "venta"),
+    [counterSales],
+  );
+  const savedBudgets = useMemo(
+    () =>
+      counterSales.filter(
+        (s) => resolveCounterDocumentType(s) === "presupuesto",
+      ),
+    [counterSales],
+  );
+  const creditNotes = useMemo(
+    () =>
+      counterSales.filter(
+        (s) => resolveCounterDocumentType(s) === "nota_credito",
+      ),
+    [counterSales],
+  );
+
+  // --- KPIs ---
+  const kpis = useMemo(() => {
+    let aluBars = 0;
+    let aluMeters = 0;
+    let glassM2 = 0;
+    let accUnits = 0;
+    let lowCount = 0;
+
+    stockItems.forEach((s) => {
+      if (s.minStock > 0 && s.quantity <= s.minStock) lowCount++;
+      if (s.category === "aluminum") {
+        aluBars += s.quantity;
+        aluMeters += s.quantity * normalizeBarLengthMeters(s.barLength);
+      } else if (s.category === "glass") {
+        glassM2 += s.quantity;
+      } else {
+        accUnits += s.quantity;
+      }
+    });
+
+    const grossSales = confirmedSales.reduce((acc, s) => acc + (s.total || 0), 0);
+    const totalCreditNotes = creditNotes.reduce(
+      (acc, nc) => acc + (nc.total || 0),
+      0,
+    );
+    const totalSalesRevenue = Math.max(0, grossSales - totalCreditNotes);
+    return {
+      aluBars,
+      aluMeters,
+      glassM2,
+      accUnits,
+      lowCount,
+      totalSalesRevenue,
+      salesCount: confirmedSales.length,
+      budgetsCount: savedBudgets.length,
+    };
+  }, [stockItems, confirmedSales, creditNotes, savedBudgets]);
+
+  const treatmentHexMap = useMemo(() => {
+    const m = new Map<string, string>();
+    treatments.forEach((t) => {
+      if (t.hexColor) m.set(t.id, t.hexColor);
+    });
+    return m;
+  }, [treatments]);
+
+  // --- Inventario unificado (Stock cargado + 100% de Base de Datos) ---
+  const mergedInventoryRows = useMemo(
+    () =>
+      buildMergedInventoryRows({
+        stockItems,
+        aluminum,
+        glasses,
+        accessories,
+        profileLinesMap,
+      }),
+    [stockItems, aluminum, glasses, accessories, profileLinesMap],
+  );
+
+  // --- Filtrado de inventario ---
+  const filteredInventory = useMemo(() => {
+    const q = invSearch.trim().toLowerCase();
+    const targetLineLower = lineFilter.toLowerCase();
+    return mergedInventoryRows
+      .filter((s) => {
+        if (onlyLoadedStock && s.isCatalogOnly) return false;
+        if (catFilter !== "all" && s.category !== catFilter) return false;
+        if (lineFilter !== "all") {
+          const primaryLineMatch =
+            normalizeStockLine(s.line).toLowerCase() === targetLineLower;
+          const multiLineMatch =
+            s.category === "aluminum" &&
+            s.isCatalogOnly &&
+            (profileLinesMap.get(s.itemId) || []).some(
+              (l) => l.toLowerCase() === targetLineLower,
+            );
+          if (!primaryLineMatch && !multiLineMatch) {
+            return false;
+          }
+        }
+        if (colorFilter !== "all" && (s.colorId || "default") !== colorFilter) {
+          return false;
+        }
+        if (lowStockOnly && !(s.minStock > 0 && s.quantity <= s.minStock)) {
+          return false;
+        }
+        if (q) {
+          const hay =
+            `${s.code} ${s.detail} ${s.line} ${s.colorName}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (a.category !== b.category) return a.category.localeCompare(b.category);
+        if ((a.line || "") !== (b.line || ""))
+          return (a.line || "").localeCompare(b.line || "");
+        return (a.code || "").localeCompare(b.code || "");
+      });
+  }, [
+    mergedInventoryRows,
+    onlyLoadedStock,
+    catFilter,
+    lineFilter,
+    colorFilter,
+    lowStockOnly,
+    invSearch,
+    profileLinesMap,
+  ]);
+
+  const totalInvPages = Math.max(
+    1,
+    Math.ceil(filteredInventory.length / ITEMS_PER_PAGE),
+  );
+  const paginatedInventory = useMemo(() => {
+    const safePage = Math.min(invPage, totalInvPages);
+    const start = (safePage - 1) * ITEMS_PER_PAGE;
+    return filteredInventory.slice(start, start + ITEMS_PER_PAGE);
+  }, [filteredInventory, invPage, totalInvPages]);
+
+  // --- Búsqueda completa de catálogo para Modal y POS (sin truncado, memoizado para 3,000+ perfiles) ---
+  const modalFilteredCatalog = useMemo(() => {
+    const q = modalSearch.trim().toLowerCase();
+    if (modalCategory === "aluminum") {
+      return aluminum.filter(
+        (p) =>
+          !q ||
+          p.code.toLowerCase().includes(q) ||
+          p.detail.toLowerCase().includes(q),
+      );
+    }
+    if (modalCategory === "glass") {
+      return glasses.filter(
+        (g) =>
+          !q ||
+          g.code.toLowerCase().includes(q) ||
+          g.detail.toLowerCase().includes(q),
+      );
+    }
+    return accessories.filter(
+      (a) =>
+        !q ||
+        a.code.toLowerCase().includes(q) ||
+        a.detail.toLowerCase().includes(q),
+    );
+  }, [modalCategory, modalSearch, aluminum, glasses, accessories]);
+
+  const modalCatalogOptions = useMemo(
+    () =>
+      modalFilteredCatalog.map((item: any) => (
+        <option key={item.id} value={item.id}>
+          {item.code} — {item.detail}
+        </option>
+      )),
+    [modalFilteredCatalog],
+  );
+
+  const resolvedModalItemId = useMemo(() => {
+    if (modalFilteredCatalog.some((it: any) => it.id === modalItemId)) {
+      return modalItemId;
+    }
+    return modalFilteredCatalog[0]?.id || "";
+  }, [modalFilteredCatalog, modalItemId]);
+
+  const selectedModalProfile = useMemo(
+    () =>
+      modalCategory === "aluminum"
+        ? aluminum.find((p) => p.id === resolvedModalItemId)
+        : undefined,
+    [modalCategory, aluminum, resolvedModalItemId],
+  );
+  const selectedModalGlass = useMemo(
+    () =>
+      modalCategory === "glass"
+        ? glasses.find((g) => g.id === resolvedModalItemId)
+        : undefined,
+    [modalCategory, glasses, resolvedModalItemId],
+  );
+  const selectedModalAccessory = useMemo(
+    () =>
+      modalCategory === "accessory"
+        ? accessories.find((a) => a.id === resolvedModalItemId)
+        : undefined,
+    [modalCategory, accessories, resolvedModalItemId],
+  );
+
+  const openStockModal = (preset?: StockCatalogRow) => {
+    if (preset) {
+      setModalCategory(preset.category);
+      setModalItemId(preset.itemId);
+      setModalSearch("");
+      setModalLine(preset.line || "GENERAL");
+      setModalCustomLine("");
+      setModalColorId(
+        preset.isCatalogOnly
+          ? treatments[0]?.id || "default"
+          : preset.colorId || "default",
+      );
+      setModalQty("1");
+      setModalMinStock(
+        preset.isCatalogOnly ? "2" : String(preset.minStock ?? 0),
+      );
+      setModalMode("entrada");
+      setModalInputUnitMode("stock_unit");
+      setModalNote(
+        preset.isCatalogOnly ? "Carga inicial de stock" : "Reposición de stock",
+      );
+    } else {
+      setModalCategory("aluminum");
+      const firstAlu = aluminum[0];
+      setModalItemId(firstAlu?.id || "");
+      setModalSearch("");
+      const suggestedLine = firstAlu
+        ? profileLinesMap.get(firstAlu.id)?.[0] || knownLines[0] || "GENERAL"
+        : knownLines[0] || "GENERAL";
+      setModalLine(suggestedLine);
+      setModalCustomLine("");
+      setModalColorId(treatments[0]?.id || "default");
+      setModalQty("1");
+      setModalMinStock("2");
+      setModalMode("entrada");
+      setModalInputUnitMode("stock_unit");
+      setModalNote("Ingreso de mercadería");
+    }
+    setStockModalOpen(true);
+  };
+
+  const handleSelectModalItem = (id: string) => {
+    setModalItemId(id);
+    if (modalCategory === "aluminum") {
+      const suggested = profileLinesMap.get(id)?.[0];
+      if (suggested) {
+        setModalLine(suggested);
+        setModalCustomLine("");
+      }
+    }
+  };
+
+  const effectiveModalLine =
+    modalLine === "__CUSTOM__"
+      ? normalizeStockLine(modalCustomLine)
+      : normalizeStockLine(modalLine);
+
+  const modalExistingStock = useMemo(() => {
+    if (!resolvedModalItemId) return undefined;
+    if (modalCategory === "aluminum") {
+      const p = aluminum.find((a) => a.id === resolvedModalItemId);
+      return findMatchingStockItem(stockItems, {
+        category: "aluminum",
+        itemId: resolvedModalItemId,
+        code: p?.code,
+        line: effectiveModalLine,
+        colorId: modalColorId,
+      });
+    }
+    if (modalCategory === "glass") {
+      const g = glasses.find((x) => x.id === resolvedModalItemId);
+      return findMatchingStockItem(stockItems, {
+        category: "glass",
+        itemId: resolvedModalItemId,
+        code: g?.code,
+      });
+    }
+    const a = accessories.find((x) => x.id === resolvedModalItemId);
+    return findMatchingStockItem(stockItems, {
+      category: "accessory",
+      itemId: resolvedModalItemId,
+      code: a?.code,
+    });
+  }, [
+    modalCategory,
+    resolvedModalItemId,
+    effectiveModalLine,
+    modalColorId,
+    stockItems,
+    aluminum,
+    glasses,
+    accessories,
+  ]);
+
+  const handleSaveStockEntry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resolvedModalItemId || isSubmittingStock) return;
+    const rawQty = Number(modalQty) || 0;
+    const minStockNum = Math.max(0, Number(modalMinStock) || 0);
+
+    setIsSubmittingStock(true);
+    try {
+      if (modalCategory === "aluminum" && selectedModalProfile) {
+        const barLen = normalizeBarLengthMeters(selectedModalProfile.barLength);
+        const qtyInBars =
+          modalInputUnitMode === "alt_unit" && barLen > 0
+            ? rawQty / barLen
+            : rawQty;
+        const tr = treatments.find((t) => t.id === modalColorId);
+        await onAddOrAdjustStock({
+          category: "aluminum",
+          itemId: selectedModalProfile.id,
+          code: selectedModalProfile.code,
+          detail: selectedModalProfile.detail,
+          line: effectiveModalLine,
+          colorId: tr?.id || "default",
+          colorName: tr?.name || "Natural / Sin Tratamiento",
+          deltaQty: qtyInBars,
+          unit: "barras",
+          minStock: minStockNum,
+          barLength: barLen,
+          weightPerMeter: Number(selectedModalProfile.weightPerMeter || 0),
+          movementType: modalMode === "ajuste_exacto" ? "ajuste" : "entrada",
+          note: modalNote,
+          setExactQty: modalMode === "ajuste_exacto",
+        });
+      } else if (modalCategory === "glass" && selectedModalGlass) {
+        const sheetArea =
+          ((Number(selectedModalGlass.width || 0) || 2500) *
+            (Number(selectedModalGlass.height || 0) || 1800)) /
+          1_000_000;
+        const qtyInM2 =
+          modalInputUnitMode === "alt_unit" ? rawQty * sheetArea : rawQty;
+        await onAddOrAdjustStock({
+          category: "glass",
+          itemId: selectedModalGlass.id,
+          code: selectedModalGlass.code,
+          detail: selectedModalGlass.detail,
+          line: "",
+          colorId: "default",
+          colorName: "",
+          deltaQty: qtyInM2,
+          unit: "m2",
+          minStock: minStockNum,
+          glassWidth: selectedModalGlass.width,
+          glassHeight: selectedModalGlass.height,
+          movementType: modalMode === "ajuste_exacto" ? "ajuste" : "entrada",
+          note: modalNote,
+          setExactQty: modalMode === "ajuste_exacto",
+        });
+      } else if (modalCategory === "accessory" && selectedModalAccessory) {
+        await onAddOrAdjustStock({
+          category: "accessory",
+          itemId: selectedModalAccessory.id,
+          code: selectedModalAccessory.code,
+          detail: selectedModalAccessory.detail,
+          line: "",
+          colorId: "default",
+          colorName: "",
+          deltaQty: rawQty,
+          unit: modalInputUnitMode === "alt_unit" ? "ml" : "un",
+          minStock: minStockNum,
+          movementType: modalMode === "ajuste_exacto" ? "ajuste" : "entrada",
+          note: modalNote,
+          setExactQty: modalMode === "ajuste_exacto",
+        });
+      }
+      setStockModalOpen(false);
+    } finally {
+      setIsSubmittingStock(false);
+    }
+  };
+
+  // --- POS helpers ---
+  const stockedLinesByProfileKey = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    stockItems.forEach((s) => {
+      if (s.category !== "aluminum") return;
+      const ln = normalizeStockLine(s.line).toLowerCase();
+      if (s.itemId) {
+        if (!map.has(s.itemId)) map.set(s.itemId, new Set());
+        map.get(s.itemId)!.add(ln);
+      }
+      const codeKey = (s.code || "").trim().toUpperCase();
+      if (codeKey) {
+        if (!map.has(`code:${codeKey}`)) map.set(`code:${codeKey}`, new Set());
+        map.get(`code:${codeKey}`)!.add(ln);
+      }
+    });
+    return map;
+  }, [stockItems]);
+
+  const posCatalogMatches = useMemo(() => {
+    const q = posSearch.trim().toLowerCase();
+    const stockedIds = new Set(
+      stockItems
+        .filter((s) => s.category === posCategory && s.quantity > 0)
+        .map((s) => s.itemId),
+    );
+
+    if (posCategory === "aluminum") {
+      const targetLineLower = posLineFilter.toLowerCase();
+      return aluminum.filter((p) => {
+        if (posOnlyWithStock && !stockedIds.has(p.id)) return false;
+        if (posLineFilter !== "all") {
+          const recLines = profileLinesMap.get(p.id) || [];
+          const stkLinesById = stockedLinesByProfileKey.get(p.id);
+          const stkLinesByCode = stockedLinesByProfileKey.get(
+            `code:${(p.code || "").trim().toUpperCase()}`,
+          );
+          const hasRecipeLine = recLines.some(
+            (l) => l.toLowerCase() === targetLineLower,
+          );
+          const hasStockLine =
+            (stkLinesById && stkLinesById.has(targetLineLower)) ||
+            (stkLinesByCode && stkLinesByCode.has(targetLineLower));
+          const matchesGeneralFallback =
+            targetLineLower === "general" &&
+            recLines.length === 0 &&
+            (!stkLinesById || stkLinesById.size === 0) &&
+            (!stkLinesByCode || stkLinesByCode.size === 0);
+          if (!hasRecipeLine && !hasStockLine && !matchesGeneralFallback) {
+            return false;
+          }
+        }
+        if (!q) return true;
+        return (
+          p.code.toLowerCase().includes(q) ||
+          p.detail.toLowerCase().includes(q)
+        );
+      });
+    }
+    if (posCategory === "glass") {
+      return glasses.filter((g) => {
+        if (posOnlyWithStock && !stockedIds.has(g.id)) return false;
+        if (!q) return true;
+        return (
+          g.code.toLowerCase().includes(q) ||
+          g.detail.toLowerCase().includes(q)
+        );
+      });
+    }
+    return accessories.filter((a) => {
+      if (posOnlyWithStock && !stockedIds.has(a.id)) return false;
+      if (!q) return true;
+      return (
+        a.code.toLowerCase().includes(q) || a.detail.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    posCategory,
+    posSearch,
+    posLineFilter,
+    posOnlyWithStock,
+    stockItems,
+    aluminum,
+    glasses,
+    accessories,
+    profileLinesMap,
+    stockedLinesByProfileKey,
+  ]);
+
+  const posCatalogOptions = useMemo(
+    () =>
+      posCatalogMatches.map((item: any) => (
+        <option key={item.id} value={item.id}>
+          {item.code} — {item.detail}
+        </option>
+      )),
+    [posCatalogMatches],
+  );
+
+  const posSelectedProfile = useMemo(
+    () =>
+      posCategory === "aluminum"
+        ? posCatalogMatches.find((p) => p.id === posSelectedId) as AluminumProfile | undefined ||
+          (posCatalogMatches[0] as AluminumProfile | undefined)
+        : undefined,
+    [posCategory, posSelectedId, posCatalogMatches],
+  );
+  const posSelectedGlass = useMemo(
+    () =>
+      posCategory === "glass"
+        ? posCatalogMatches.find((g) => g.id === posSelectedId) as Glass | undefined ||
+          (posCatalogMatches[0] as Glass | undefined)
+        : undefined,
+    [posCategory, posSelectedId, posCatalogMatches],
+  );
+  const posSelectedAccessory = useMemo(
+    () =>
+      posCategory === "accessory"
+        ? posCatalogMatches.find((a) => a.id === posSelectedId) as Accessory | undefined ||
+          (posCatalogMatches[0] as Accessory | undefined)
+        : undefined,
+    [posCategory, posSelectedId, posCatalogMatches],
+  );
+
+  const posEffectiveLine = useMemo(() => {
+    if (posLine === "__CUSTOM__") return normalizeStockLine(posCustomLine);
+    if (posLine.trim()) return normalizeStockLine(posLine);
+    if (posLineFilter !== "all") return normalizeStockLine(posLineFilter);
+    if (posSelectedProfile) {
+      const fromStock = stockItems.find(
+        (s) =>
+          s.category === "aluminum" &&
+          (s.itemId === posSelectedProfile.id ||
+            s.code.toUpperCase() === posSelectedProfile.code.toUpperCase()) &&
+          s.quantity > 0,
+      );
+      if (fromStock?.line) return fromStock.line;
+      const fromRecipe = profileLinesMap.get(posSelectedProfile.id)?.[0];
+      if (fromRecipe) return fromRecipe;
+    }
+    return knownLines[0] || "GENERAL";
+  }, [
+    posLine,
+    posCustomLine,
+    posLineFilter,
+    posSelectedProfile,
+    stockItems,
+    profileLinesMap,
+    knownLines,
+  ]);
+
+  const posMatchingStock = useMemo(() => {
+    if (posCategory === "aluminum" && posSelectedProfile) {
+      return findMatchingStockItem(stockItems, {
+        category: "aluminum",
+        itemId: posSelectedProfile.id,
+        code: posSelectedProfile.code,
+        line: posEffectiveLine,
+        colorId: posColorId,
+      });
+    }
+    if (posCategory === "glass" && posSelectedGlass) {
+      return findMatchingStockItem(stockItems, {
+        category: "glass",
+        itemId: posSelectedGlass.id,
+        code: posSelectedGlass.code,
+      });
+    }
+    if (posCategory === "accessory" && posSelectedAccessory) {
+      return findMatchingStockItem(stockItems, {
+        category: "accessory",
+        itemId: posSelectedAccessory.id,
+        code: posSelectedAccessory.code,
+      });
+    }
+    return undefined;
+  }, [
+    posCategory,
+    posSelectedProfile,
+    posSelectedGlass,
+    posSelectedAccessory,
+    posEffectiveLine,
+    posColorId,
+    stockItems,
+  ]);
+
+  const posPreviewLine = useMemo<CounterSaleItem | null>(() => {
+    const qty = Math.max(0.01, Number(posQty) || 0);
+    const manualNum =
+      posAllowManualPrice && posManualPrice.trim() !== ""
+        ? Number(posManualPrice)
+        : undefined;
+
+    if (posCategory === "aluminum" && posSelectedProfile) {
+      const tr = treatments.find((t) => t.id === posColorId);
+      return computeAluminumCounterSaleLine({
+        profile: posSelectedProfile,
+        line: posEffectiveLine,
+        treatment: tr,
+        saleMode: posAluMode,
+        quantity: qty,
+        config,
+        stockItemId: posMatchingStock?.id,
+        manualUnitPrice: manualNum,
+      });
+    }
+    if (posCategory === "glass" && posSelectedGlass) {
+      return computeGlassCounterSaleLine({
+        glass: posSelectedGlass,
+        saleMode: posGlassMode,
+        quantity: qty,
+        cutWidthMm: Number(posCutW) || 1000,
+        cutHeightMm: Number(posCutH) || 1000,
+        config,
+        stockItemId: posMatchingStock?.id,
+        manualUnitPrice: manualNum,
+      });
+    }
+    if (posCategory === "accessory" && posSelectedAccessory) {
+      return computeAccessoryCounterSaleLine({
+        accessory: posSelectedAccessory,
+        quantity: qty,
+        unitLabel: posMatchingStock?.unit || posAccUnit,
+        config,
+        stockItemId: posMatchingStock?.id,
+        manualUnitPrice: manualNum,
+      });
+    }
+    return null;
+  }, [
+    posCategory,
+    posSelectedProfile,
+    posSelectedGlass,
+    posSelectedAccessory,
+    posEffectiveLine,
+    posColorId,
+    treatments,
+    posAluMode,
+    posGlassMode,
+    posCutW,
+    posCutH,
+    posAccUnit,
+    posQty,
+    posAllowManualPrice,
+    posManualPrice,
+    config,
+    posMatchingStock,
+  ]);
+
+  const handleAddToCart = () => {
+    if (!posPreviewLine) return;
+    setCart((prev) => [...prev, posPreviewLine]);
+    setPosAllowManualPrice(false);
+    setPosManualPrice("");
+    setPosQty("1");
+  };
+
+  const cartTotals = useMemo(() => {
+    const subtotal = cart.reduce((acc, it) => acc + it.subtotal, 0);
+    const discPct = Math.max(0, Math.min(100, Number(saleDiscountPct) || 0));
+    const afterDiscount = subtotal * (1 - discPct / 100);
+    const taxRate = Number(config.taxRate || 0);
+    const taxAmt = saleIncludeTax ? afterDiscount * (taxRate / 100) : 0;
+    const total = Math.round((afterDiscount + taxAmt) * 100) / 100;
+    return { subtotal, discPct, taxRate, taxAmt, total };
+  }, [cart, saleDiscountPct, saleIncludeTax, config.taxRate]);
+
+  const resetPosForm = () => {
+    setCart([]);
+    setSaleClientName("Consumidor Final");
+    setSaleClientPhone("");
+    setSaleDiscountPct("0");
+    setSaleIncludeTax(false);
+    setSaleNotes("");
+    setEditingBudgetId(null);
+    setEditingBudgetNumber(null);
+  };
+
+  const handleFinalizeSale = async () => {
+    if (cart.length === 0 || isSubmittingSale) return;
+    setIsSubmittingSale(true);
+    try {
+      const now = new Date();
+      const saleNumber = `VM-${now.getFullYear().toString().slice(-2)}${String(
+        now.getMonth() + 1,
+      ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(
+        confirmedSales.length + 1,
+      ).padStart(3, "0")}`;
+
+      const sale: CounterSale = {
+        id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        saleNumber,
+        documentType: "venta",
+        clientName: saleClientName.trim() || "Consumidor Final",
+        clientPhone: saleClientPhone.trim(),
+        items: cart,
+        marginPercentage: stockMargin,
+        discountPercentage: cartTotals.discPct,
+        includeTax: saleIncludeTax,
+        taxRate: cartTotals.taxRate,
+        subtotal: Math.round(cartTotals.subtotal * 100) / 100,
+        total: cartTotals.total,
+        notes: saleNotes.trim(),
+        createdAt: now.toISOString(),
+      };
+
+      await onConfirmCounterSale(sale, editingBudgetId || undefined);
+      if (autoDownloadPdf) {
+        generateCounterSalePDF(sale, config);
+      }
+      resetPosForm();
+    } finally {
+      setIsSubmittingSale(false);
+    }
+  };
+
+  const handleSaveBudget = async () => {
+    if (cart.length === 0 || isSubmittingSale) return;
+    setIsSubmittingSale(true);
+    try {
+      const now = new Date();
+      const budgetNumber =
+        editingBudgetNumber ||
+        `PM-${now.getFullYear().toString().slice(-2)}${String(
+          now.getMonth() + 1,
+        ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(
+          savedBudgets.length + 1,
+        ).padStart(3, "0")}`;
+
+      const budget: CounterSale = {
+        id:
+          editingBudgetId ||
+          `pres_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        saleNumber: budgetNumber,
+        documentType: "presupuesto",
+        clientName: saleClientName.trim() || "Consumidor Final",
+        clientPhone: saleClientPhone.trim(),
+        items: cart,
+        marginPercentage: stockMargin,
+        discountPercentage: cartTotals.discPct,
+        includeTax: saleIncludeTax,
+        taxRate: cartTotals.taxRate,
+        subtotal: Math.round(cartTotals.subtotal * 100) / 100,
+        total: cartTotals.total,
+        notes: saleNotes.trim(),
+        createdAt: now.toISOString(),
+      };
+
+      await onSaveCounterBudget(budget);
+      if (autoDownloadPdf) {
+        generateCounterSalePDF(budget, config);
+      }
+      resetPosForm();
+      setSubTab("history");
+      setHistorySubTab("budgets");
+    } finally {
+      setIsSubmittingSale(false);
+    }
+  };
+
+  const handleLoadBudgetToPos = (budget: CounterSale) => {
+    const refreshedItems = refreshCounterSaleCartPrices(budget.items, {
+      aluminum,
+      glasses,
+      accessories,
+      treatments,
+      config,
+    });
+    setCart(refreshedItems);
+    setSaleClientName(budget.clientName || "Consumidor Final");
+    setSaleClientPhone(budget.clientPhone || "");
+    setSaleDiscountPct(String(budget.discountPercentage || 0));
+    setSaleIncludeTax(Boolean(budget.includeTax));
+    setSaleNotes(budget.notes || "");
+    setEditingBudgetId(budget.id);
+    setEditingBudgetNumber(budget.saleNumber);
+    setSubTab("pos");
+  };
+
+  const handleConvertBudgetDirectlyToSale = async (budget: CounterSale) => {
+    if (isSubmittingSale) return;
+    setIsSubmittingSale(true);
+    try {
+      const now = new Date();
+      const saleNumber = `VM-${now.getFullYear().toString().slice(-2)}${String(
+        now.getMonth() + 1,
+      ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(
+        confirmedSales.length + 1,
+      ).padStart(3, "0")}`;
+
+      const sale: CounterSale = {
+        ...budget,
+        id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        saleNumber,
+        documentType: "venta",
+        createdAt: now.toISOString(),
+      };
+      await onConfirmCounterSale(sale, budget.id);
+      if (autoDownloadPdf) {
+        generateCounterSalePDF(sale, config);
+      }
+    } finally {
+      setIsSubmittingSale(false);
+    }
+  };
+
+  const openCreditNoteModal = (sourceSale?: CounterSale) => {
+    if (sourceSale) {
+      setNcSourceType("from_sale");
+      setNcSourceSaleId(sourceSale.id);
+      const qtyInit: Record<string, string> = {};
+      sourceSale.items.forEach((it) => {
+        qtyInit[it.id] = "0";
+      });
+      setNcReturnQtys(qtyInit);
+      setNcClientName(sourceSale.clientName || "Consumidor Final");
+      setNcClientPhone(sourceSale.clientPhone || "");
+    } else if (confirmedSales.length > 0) {
+      const first = confirmedSales[0];
+      setNcSourceType("from_sale");
+      setNcSourceSaleId(first.id);
+      const qtyInit: Record<string, string> = {};
+      first.items.forEach((it) => {
+        qtyInit[it.id] = "0";
+      });
+      setNcReturnQtys(qtyInit);
+      setNcClientName(first.clientName || "Consumidor Final");
+      setNcClientPhone(first.clientPhone || "");
+    } else {
+      setNcSourceType("direct");
+      setNcSourceSaleId("");
+      setNcReturnQtys({});
+      setNcClientName("Consumidor Final");
+      setNcClientPhone("");
+    }
+    setNcDirectItems([]);
+    setNcDirectCat("aluminum");
+    setNcDirectItemId(aluminum[0]?.id || "");
+    setNcDirectLine(
+      (aluminum[0] && profileLinesMap.get(aluminum[0].id)?.[0]) ||
+        knownLines[0] ||
+        "GENERAL",
+    );
+    setNcDirectQty("1");
+    setNcRestock(true);
+    setNcNotes("Devolución de material sin uso");
+    setNcModalOpen(true);
+  };
+
+  const selectedNcSourceSale = useMemo(
+    () => confirmedSales.find((s) => s.id === ncSourceSaleId),
+    [confirmedSales, ncSourceSaleId],
+  );
+
+  const ncDirectCatalogMatches = useMemo(() => {
+    const q = ncDirectSearch.trim().toLowerCase();
+    if (ncDirectCat === "aluminum") {
+      return aluminum.filter(
+        (p) =>
+          !q ||
+          p.code.toLowerCase().includes(q) ||
+          p.detail.toLowerCase().includes(q),
+      );
+    }
+    if (ncDirectCat === "glass") {
+      return glasses.filter(
+        (g) =>
+          !q ||
+          g.code.toLowerCase().includes(q) ||
+          g.detail.toLowerCase().includes(q),
+      );
+    }
+    return accessories.filter(
+      (a) =>
+        !q ||
+        a.code.toLowerCase().includes(q) ||
+        a.detail.toLowerCase().includes(q),
+    );
+  }, [ncDirectCat, ncDirectSearch, aluminum, glasses, accessories]);
+
+  const ncDirectCatalogOptions = useMemo(
+    () =>
+      ncDirectCatalogMatches.map((m: any) => (
+        <option key={m.id} value={m.id}>
+          {m.code} — {m.detail}
+        </option>
+      )),
+    [ncDirectCatalogMatches],
+  );
+
+  const resolvedNcDirectItemId = useMemo(() => {
+    if (ncDirectCatalogMatches.some((m: any) => m.id === ncDirectItemId)) {
+      return ncDirectItemId;
+    }
+    return ncDirectCatalogMatches[0]?.id || "";
+  }, [ncDirectCatalogMatches, ncDirectItemId]);
+
+  const handleAddDirectReturnItem = () => {
+    const qty = Math.max(0.01, Number(ncDirectQty) || 0);
+    let lineItem: CounterSaleItem | null = null;
+    if (ncDirectCat === "aluminum") {
+      const prof =
+        aluminum.find((p) => p.id === resolvedNcDirectItemId) ||
+        (ncDirectCatalogMatches[0] as AluminumProfile | undefined);
+      if (prof) {
+        const tr = treatments.find((t) => t.id === ncDirectColorId);
+        const resolvedLine =
+          ncDirectLine === "__CUSTOM__"
+            ? normalizeStockLine(ncDirectCustomLine)
+            : normalizeStockLine(ncDirectLine || "GENERAL");
+        lineItem = computeAluminumCounterSaleLine({
+          profile: prof,
+          line: resolvedLine,
+          treatment: tr,
+          saleMode: ncDirectAluMode,
+          quantity: qty,
+          config,
+        });
+      }
+    } else if (ncDirectCat === "glass") {
+      const gls =
+        glasses.find((g) => g.id === resolvedNcDirectItemId) ||
+        (ncDirectCatalogMatches[0] as Glass | undefined);
+      if (gls) {
+        lineItem = computeGlassCounterSaleLine({
+          glass: gls,
+          saleMode: "m2",
+          quantity: qty,
+          config,
+        });
+      }
+    } else {
+      const acc =
+        accessories.find((a) => a.id === resolvedNcDirectItemId) ||
+        (ncDirectCatalogMatches[0] as Accessory | undefined);
+      if (acc) {
+        lineItem = computeAccessoryCounterSaleLine({
+          accessory: acc,
+          quantity: qty,
+          config,
+        });
+      }
+    }
+    if (lineItem) {
+      setNcDirectItems((prev) => [...prev, lineItem!]);
+      setNcDirectQty("1");
+    }
+  };
+
+  const ncComputedPreview = useMemo(() => {
+    let items: CounterSaleItem[] = [];
+    let discPct = 0;
+    let incTax = false;
+    let tRate = Number(config.taxRate || 0);
+
+    if (ncSourceType === "from_sale" && selectedNcSourceSale) {
+      discPct = selectedNcSourceSale.discountPercentage || 0;
+      incTax = Boolean(selectedNcSourceSale.includeTax);
+      tRate = Number(selectedNcSourceSale.taxRate || config.taxRate || 0);
+
+      selectedNcSourceSale.items.forEach((orig) => {
+        const rawRet = Number(ncReturnQtys[orig.id] || 0);
+        const retQty = Math.max(0, Math.min(orig.quantity, rawRet));
+        if (retQty <= 0) return;
+        const ratio = orig.quantity > 0 ? retQty / orig.quantity : 0;
+        const stockRestore =
+          Math.round(orig.stockDeductionQty * ratio * 10000) / 10000;
+        items.push({
+          ...orig,
+          id: `nc_it_${orig.id}_${Date.now()}`,
+          quantity: retQty,
+          stockDeductionQty: stockRestore,
+          baseCostTotal: Math.round(orig.baseCostTotal * ratio * 100) / 100,
+          subtotal: Math.round(orig.unitPrice * retQty * 100) / 100,
+        });
+      });
+    } else if (ncSourceType === "direct") {
+      items = ncDirectItems;
+    }
+
+    const subtotal =
+      Math.round(items.reduce((acc, it) => acc + it.subtotal, 0) * 100) / 100;
+    const afterDisc = subtotal * (1 - discPct / 100);
+    const taxAmt = incTax ? afterDisc * (tRate / 100) : 0;
+    const total = Math.round((afterDisc + taxAmt) * 100) / 100;
+    return { items, discPct, incTax, tRate, subtotal, total };
+  }, [
+    ncSourceType,
+    selectedNcSourceSale,
+    ncReturnQtys,
+    ncDirectItems,
+    config.taxRate,
+  ]);
+
+  const handleConfirmCreditNoteSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (ncComputedPreview.items.length === 0 || isSubmittingNc) return;
+    setIsSubmittingNc(true);
+    try {
+      const now = new Date();
+      const ncNumber = `NC-${now.getFullYear().toString().slice(-2)}${String(
+        now.getMonth() + 1,
+      ).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}-${String(
+        creditNotes.length + 1,
+      ).padStart(3, "0")}`;
+
+      const creditNote: CounterSale = {
+        id: `nc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        saleNumber: ncNumber,
+        documentType: "nota_credito",
+        relatedSaleId:
+          ncSourceType === "from_sale" ? selectedNcSourceSale?.id : undefined,
+        relatedSaleNumber:
+          ncSourceType === "from_sale"
+            ? selectedNcSourceSale?.saleNumber
+            : undefined,
+        restockReturnedItems: ncRestock,
+        clientName: ncClientName.trim() || "Consumidor Final",
+        clientPhone: ncClientPhone.trim(),
+        items: ncComputedPreview.items,
+        marginPercentage:
+          ncSourceType === "from_sale" && selectedNcSourceSale
+            ? selectedNcSourceSale.marginPercentage
+            : stockMargin,
+        discountPercentage: ncComputedPreview.discPct,
+        includeTax: ncComputedPreview.incTax,
+        taxRate: ncComputedPreview.tRate,
+        subtotal: ncComputedPreview.subtotal,
+        total: ncComputedPreview.total,
+        notes: ncNotes.trim(),
+        createdAt: now.toISOString(),
+      };
+
+      await onConfirmCreditNote(creditNote);
+      if (ncAutoPdf) {
+        generateCounterSalePDF(creditNote, config);
+      }
+      setNcModalOpen(false);
+      setSubTab("history");
+      setHistorySubTab("credit_notes");
+    } finally {
+      setIsSubmittingNc(false);
+    }
+  };
+
+  const handleQuickSellFromInventory = (s: StockCatalogRow) => {
+    setPosCategory(s.category);
+    setPosSelectedId(s.itemId);
+    setPosSearch("");
+    setPosLineFilter("all");
+    setPosCustomLine("");
+    if (s.category === "aluminum") {
+      setPosLine(s.line || "GENERAL");
+      setPosColorId(
+        s.isCatalogOnly
+          ? treatments[0]?.id || "default"
+          : s.colorId || "default",
+      );
+      setPosAluMode("barra");
+    } else if (s.category === "glass") {
+      setPosGlassMode("plancha");
+    } else {
+      setPosAccUnit(s.unit || "un");
+    }
+    setPosQty("1");
+    setPosAllowManualPrice(false);
+    setPosManualPrice("");
+    setSubTab("pos");
+  };
+
+  return (
+    <div className="space-y-6 animate-in fade-in duration-300">
+      {/* Header Principal + Índice de Ganancia Independiente */}
+      <div className="bg-white px-4 py-1.5 xl:h-[45px] rounded-2xl border border-slate-200 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-8 h-8 bg-sky-600 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0">
+            <Boxes size={18} />
+          </div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">
+              Control de Stock y Venta Mostrador
+            </h2>
+            <span className="text-[9px] font-bold text-slate-400 hidden xl:inline">
+              · Precios en Base de Datos
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Índice Propio Independiente del Margen de Obra */}
+          <div className="flex items-center gap-3 bg-emerald-50 border-2 border-emerald-200 px-4 py-2 rounded-2xl">
+            <div className="flex flex-col">
+              <span className="text-[8px] font-black uppercase tracking-widest text-emerald-700">
+                Índice Venta Mostrador
+              </span>
+              <span className="text-[9px] font-semibold text-emerald-600">
+                (Indep. de Margen Obra +{config.laborPercentage}%)
+              </span>
+            </div>
+            <div className="flex items-center gap-1 bg-white border border-emerald-300 rounded-xl px-2.5 py-1">
+              <Percent size={12} className="text-emerald-600" />
+              <input
+                type="number"
+                className="w-14 text-right font-mono text-sm font-black text-emerald-800 outline-none bg-transparent"
+                value={stockMargin}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    stockSalesMarginPercentage: parseFloat(e.target.value) || 0,
+                  }))
+                }
+              />
+            </div>
+          </div>
+
+          {isSupabaseConfigured && !cloudReady && (
+            <button
+              onClick={() => setShowSqlModal(true)}
+              className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors"
+              title="Las tablas de stock aún no fueron creadas en Supabase; operando con respaldo local."
+            >
+              <Database size={14} /> Activar Nube (SQL)
+            </button>
+          )}
+
+          <button
+            onClick={() => openStockModal()}
+            className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-black uppercase tracking-widest shadow-md flex items-center gap-2 transition-all active:scale-95"
+          >
+            <Plus size={16} /> Ingresar Stock
+          </button>
+        </div>
+      </div>
+
+      {/* KPIs Compactos */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        {(
+          [
+            {
+              title: "Perfiles Aluminio",
+              main: `${kpis.aluBars.toFixed(1)} barras`,
+              sub: `${kpis.aluMeters.toFixed(1)} m lin.`,
+              color: "text-sky-600",
+            },
+            {
+              title: "Cristales en Stock",
+              main: `${kpis.glassM2.toFixed(2)} m²`,
+              sub: `${stockItems.filter((s) => s.category === "glass").length} var.`,
+              color: "text-blue-600",
+            },
+            {
+              title: "Accesorios e Insumos",
+              main: `${kpis.accUnits.toFixed(0)} un/ml`,
+              sub: `${stockItems.filter((s) => s.category === "accessory").length} cód.`,
+              color: "text-slate-700",
+            },
+            {
+              title: "Alertas Stock Bajo",
+              main: String(kpis.lowCount),
+              sub: "Mínimo config.",
+              color: kpis.lowCount > 0 ? "text-amber-600" : "text-emerald-600",
+            },
+            {
+              title: "Ventas Netas",
+              main: `$${kpis.totalSalesRevenue.toLocaleString("es-AR")}`,
+              sub: `${kpis.salesCount}v · ${kpis.budgetsCount}p`,
+              color: "text-emerald-700",
+            },
+          ] as const
+        ).map((kpi, idx) => (
+          <div
+            key={idx}
+            className="bg-white px-3 py-1.5 h-[35px] rounded-xl border border-slate-200 shadow-xs flex items-center justify-between gap-2 overflow-hidden"
+          >
+            <span className="text-[9px] font-black uppercase text-slate-400 shrink-0">
+              {kpi.title}
+            </span>
+            <div className="flex items-center gap-2 text-right">
+              <span className={`text-xs font-black font-mono ${kpi.color}`}>
+                {kpi.main}
+              </span>
+              <span className="text-[9px] font-semibold text-slate-400 hidden xl:inline">
+                {kpi.sub}
+              </span>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Sub-Navegación */}
+      <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm w-fit">
+        <button
+          onClick={() => setSubTab("inventory")}
+          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+            subTab === "inventory"
+              ? "bg-sky-600 text-white shadow-md"
+              : "text-slate-500 hover:bg-slate-50"
+          }`}
+        >
+          <Package size={16} /> Inventario ({mergedInventoryRows.length})
+        </button>
+        <button
+          onClick={() => setSubTab("pos")}
+          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+            subTab === "pos"
+              ? "bg-emerald-600 text-white shadow-md"
+              : "text-slate-500 hover:bg-slate-50"
+          }`}
+        >
+          <ShoppingCart size={16} /> Venta Mostrador
+          {cart.length > 0 && (
+            <span className="bg-white text-emerald-700 px-2 py-0.5 rounded-full text-[9px] font-black">
+              {cart.length}
+            </span>
+          )}
+        </button>
+        <button
+          onClick={() => setSubTab("history")}
+          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+            subTab === "history"
+              ? "bg-slate-800 text-white shadow-md"
+              : "text-slate-500 hover:bg-slate-50"
+          }`}
+        >
+          <History size={16} /> Ventas, Presupuestos y NC
+          {savedBudgets.length > 0 && (
+            <span className="bg-amber-400 text-slate-900 px-2 py-0.5 rounded-full text-[9px] font-black">
+              {savedBudgets.length}
+            </span>
+          )}
+        </button>
+      </div>
+
+      {/* ==================== TAB 1: INVENTARIO ==================== */}
+      {subTab === "inventory" && (
+        <div className="bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-5">
+          {/* Filtros */}
+          <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
+            <div className="flex flex-wrap gap-2">
+              {(
+                [
+                  { id: "all", label: "Todos" },
+                  { id: "aluminum", label: "Aluminio" },
+                  { id: "glass", label: "Vidrios" },
+                  { id: "accessory", label: "Accesorios" },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => {
+                    setCatFilter(c.id);
+                    setInvPage(1);
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
+                    catFilter === c.id
+                      ? "bg-sky-600 text-white border-sky-700"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:border-sky-300"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={lineFilter}
+                onChange={(e) => {
+                  setLineFilter(e.target.value);
+                  setInvPage(1);
+                }}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 outline-none focus:border-sky-500"
+              >
+                <option value="all">Todas las Líneas</option>
+                <option value="GENERAL">GENERAL</option>
+                {knownLines.map((l) => (
+                  <option key={l} value={l}>
+                    {l}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={colorFilter}
+                onChange={(e) => {
+                  setColorFilter(e.target.value);
+                  setInvPage(1);
+                }}
+                className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-700 outline-none focus:border-sky-500"
+              >
+                <option value="all">Todos los Colores</option>
+                <option value="default">Natural / Sin Tratamiento</option>
+                {treatments.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                onClick={() => {
+                  setOnlyLoadedStock(!onlyLoadedStock);
+                  setInvPage(1);
+                }}
+                className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1.5 transition-colors ${
+                  onlyLoadedStock
+                    ? "bg-sky-600 text-white border-sky-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200 hover:border-sky-300"
+                }`}
+              >
+                <Boxes size={13} /> Solo Stock Cargado
+              </button>
+
+              <button
+                onClick={() => {
+                  setLowStockOnly(!lowStockOnly);
+                  setInvPage(1);
+                }}
+                className={`px-3 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border flex items-center gap-1.5 transition-colors ${
+                  lowStockOnly
+                    ? "bg-amber-500 text-white border-amber-600"
+                    : "bg-slate-50 text-slate-600 border-slate-200 hover:border-amber-300"
+                }`}
+              >
+                <AlertTriangle size={13} /> Stock Bajo
+              </button>
+
+              <div className="relative min-w-[210px]">
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  placeholder="Buscar código, descripción..."
+                  value={invSearch}
+                  onChange={(e) => {
+                    setInvSearch(e.target.value);
+                    setInvPage(1);
+                  }}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2 text-xs font-semibold outline-none focus:border-sky-500"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Tabla */}
+          {paginatedInventory.length === 0 ? (
+            <div className="py-16 text-center border-2 border-dashed border-slate-200 rounded-3xl space-y-3">
+              <Boxes size={44} className="mx-auto text-slate-300" />
+              <p className="text-xs font-black uppercase tracking-widest text-slate-400">
+                No hay ítems en stock con los filtros actuales
+              </p>
+              <button
+                onClick={() => openStockModal()}
+                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-[10px] font-black uppercase tracking-widest hover:bg-sky-700"
+              >
+                + Cargar Primer Stock
+              </button>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 border-b border-slate-200">
+                  <tr className="text-[9px] font-black uppercase tracking-widest text-slate-500">
+                    <th className="p-3">Rubro</th>
+                    <th className="p-3">Línea</th>
+                    <th className="p-3">Código / Material</th>
+                    <th className="p-3">Color / Acabado</th>
+                    <th className="p-3 text-right">Disponible</th>
+                    <th className="p-3 text-right">Mínimo</th>
+                    <th className="p-3 text-right">Costo BD</th>
+                    <th className="p-3 text-right">P. Venta (+{stockMargin}%)</th>
+                    <th className="p-3 text-center">Estado</th>
+                    <th className="p-3 text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs">
+                  {paginatedInventory.map((s) => {
+                    const isLow = s.minStock > 0 && s.quantity <= s.minStock;
+                    const isZero = s.quantity <= 0;
+                    const barLen = normalizeBarLengthMeters(s.barLength);
+                    const totalMeters =
+                      s.category === "aluminum" ? s.quantity * barLen : 0;
+                    const sheetArea =
+                      s.category === "glass" && s.glassWidth && s.glassHeight
+                        ? (s.glassWidth * s.glassHeight) / 1_000_000
+                        : 0;
+                    const hex = treatmentHexMap.get(s.colorId);
+                    const dbPricing = getStockItemDbPricing(s, {
+                      aluminum,
+                      glasses,
+                      accessories,
+                      treatments,
+                      config,
+                    });
+
+                    return (
+                      <tr
+                        key={s.id}
+                        className="hover:bg-slate-50/80 transition-colors"
+                      >
+                        <td className="p-3">
+                          <span
+                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-lg border ${
+                              s.category === "aluminum"
+                                ? "bg-sky-50 text-sky-700 border-sky-200"
+                                : s.category === "glass"
+                                  ? "bg-blue-50 text-blue-700 border-blue-200"
+                                  : "bg-slate-100 text-slate-700 border-slate-200"
+                            }`}
+                          >
+                            {s.category === "aluminum"
+                              ? "Aluminio"
+                              : s.category === "glass"
+                                ? "Vidrio"
+                                : "Accesorio"}
+                          </span>
+                        </td>
+                        <td className="p-3 font-black text-slate-700 uppercase text-[11px]">
+                          {s.category === "aluminum"
+                            ? normalizeStockLine(s.line)
+                            : "—"}
+                        </td>
+                        <td className="p-3">
+                          <div className="font-mono font-black text-slate-900">
+                            {s.code}
+                          </div>
+                          <div className="text-[11px] text-slate-500 font-medium truncate max-w-[260px]">
+                            {s.detail}
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          {s.category === "aluminum" ? (
+                            <div className="flex items-center gap-2 font-bold text-slate-700">
+                              <span
+                                className="w-3 h-3 rounded-full border border-slate-300 shrink-0"
+                                style={{
+                                  backgroundColor: hex || "#e2e8f0",
+                                }}
+                              />
+                              <span>{s.colorName || "Natural"}</span>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right font-mono">
+                          <div
+                            className={`font-black text-sm ${
+                              s.isCatalogOnly
+                                ? "text-slate-400"
+                                : isZero
+                                  ? "text-red-600"
+                                  : isLow
+                                    ? "text-amber-600"
+                                    : "text-slate-900"
+                            }`}
+                          >
+                            {Number(s.quantity).toFixed(
+                              s.category === "accessory" ? 0 : 2,
+                            )}{" "}
+                            <span className="text-[10px] font-bold text-slate-400">
+                              {s.unit}
+                            </span>
+                          </div>
+                          {s.category === "aluminum" && (
+                            <div className="text-[10px] text-slate-400 font-semibold">
+                              {totalMeters.toFixed(2)} m (L={barLen}m)
+                            </div>
+                          )}
+                          {s.category === "glass" && sheetArea > 0 && (
+                            <div className="text-[10px] text-slate-400 font-semibold">
+                              {(s.quantity / sheetArea).toFixed(2)} planchas
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3 text-right font-mono text-slate-500 font-bold">
+                          {s.isCatalogOnly ? "—" : `${s.minStock} ${s.unit}`}
+                        </td>
+                        <td className="p-3 text-right font-mono">
+                          <div className="font-bold text-slate-700 whitespace-nowrap">
+                            ${dbPricing.dbUnitCost.toLocaleString("es-AR", {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                            <span className="text-[10px] font-semibold text-slate-400">
+                              /{dbPricing.unitLabel}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-slate-400 font-semibold whitespace-nowrap">
+                            {dbPricing.breakdownText}
+                          </div>
+                        </td>
+                        <td className="p-3 text-right font-mono">
+                          <div className="font-black text-emerald-700 whitespace-nowrap">
+                            ${dbPricing.dbSalePrice.toLocaleString("es-AR", {
+                              minimumFractionDigits: 2,
+                              maximumFractionDigits: 2,
+                            })}
+                            <span className="text-[10px] font-semibold text-emerald-600/70">
+                              /{dbPricing.unitLabel}
+                            </span>
+                          </div>
+                          <div className="text-[9px] text-emerald-600 font-bold whitespace-nowrap">
+                            BD +{stockMargin}%
+                          </div>
+                        </td>
+                        <td className="p-3 text-center">
+                          {s.isCatalogOnly ? (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
+                              Sin cargar
+                            </span>
+                          ) : isZero ? (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-red-100 text-red-700">
+                              Sin Stock
+                            </span>
+                          ) : isLow ? (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                              Bajo
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700">
+                              OK
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => openStockModal(s)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase transition-colors"
+                              title="Ingresar o Ajustar Stock"
+                            >
+                              + / Ajuste
+                            </button>
+                            <button
+                              onClick={() => handleQuickSellFromInventory(s)}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-black uppercase transition-colors"
+                              title="Vender por Mostrador"
+                            >
+                              Vender
+                            </button>
+                            {!s.isCatalogOnly && (
+                              <button
+                                onClick={() => {
+                                  if (
+                                    window.confirm(
+                                      `¿Eliminar ${s.code} (${s.line || ""} ${s.colorName || ""}) del inventario?`,
+                                    )
+                                  ) {
+                                    onDeleteStockItem(s.id);
+                                  }
+                                }}
+                                className="p-1.5 text-slate-300 hover:text-red-600 rounded-lg transition-colors"
+                                title="Eliminar registro"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {filteredInventory.length > 0 && (
+            <div className="flex items-center justify-between pt-2">
+              <span className="text-[11px] font-bold text-slate-400">
+                Mostrando {paginatedInventory.length} de {filteredInventory.length} registros
+              </span>
+              {totalInvPages > 1 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    disabled={invPage <= 1}
+                    onClick={() => setInvPage((p) => Math.max(1, p - 1))}
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold disabled:opacity-40"
+                  >
+                    Anterior
+                  </button>
+                  <span className="text-xs font-black text-slate-600">
+                    {invPage} / {totalInvPages}
+                  </span>
+                  <button
+                    disabled={invPage >= totalInvPages}
+                    onClick={() =>
+                      setInvPage((p) => Math.min(totalInvPages, p + 1))
+                    }
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 text-xs font-bold disabled:opacity-40"
+                  >
+                    Siguiente
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== TAB 2: VENTA MOSTRADOR ==================== */}
+      {subTab === "pos" && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+          {/* Izquierda: Selector de Material */}
+          <div className="xl:col-span-5 bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-black uppercase tracking-widest text-slate-800">
+                Agregar Material a la Venta
+              </h3>
+              <label className="flex items-center gap-1.5 text-[10px] font-black uppercase text-slate-500 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={posOnlyWithStock}
+                  onChange={(e) => setPosOnlyWithStock(e.target.checked)}
+                />
+                Solo con stock
+              </label>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <button
+                onClick={() => {
+                  setPosCategory("aluminum");
+                  setPosSelectedId("");
+                  setPosSearch("");
+                  setPosAllowManualPrice(false);
+                  setPosManualPrice("");
+                }}
+                className={`py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border transition-all ${
+                  posCategory === "aluminum"
+                    ? "bg-sky-600 text-white border-sky-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <Package size={14} /> Aluminio
+              </button>
+              <button
+                onClick={() => {
+                  setPosCategory("glass");
+                  setPosSelectedId("");
+                  setPosSearch("");
+                  setPosAllowManualPrice(false);
+                  setPosManualPrice("");
+                }}
+                className={`py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border transition-all ${
+                  posCategory === "glass"
+                    ? "bg-blue-600 text-white border-blue-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <Layers size={14} /> Vidrios
+              </button>
+              <button
+                onClick={() => {
+                  setPosCategory("accessory");
+                  setPosSelectedId("");
+                  setPosSearch("");
+                  setPosAllowManualPrice(false);
+                  setPosManualPrice("");
+                }}
+                className={`py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 border transition-all ${
+                  posCategory === "accessory"
+                    ? "bg-slate-800 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <Wind size={14} /> Accesorios
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+              <div
+                className={`relative ${
+                  posCategory === "aluminum" ? "sm:col-span-7" : "sm:col-span-12"
+                }`}
+              >
+                <Search
+                  size={15}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  placeholder="Buscar por código o nombre (ej: 6201, Float 4mm)..."
+                  value={posSearch}
+                  onChange={(e) => setPosSearch(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-2.5 text-xs font-semibold outline-none focus:border-sky-500"
+                />
+              </div>
+              {posCategory === "aluminum" && (
+                <select
+                  value={posLineFilter}
+                  onChange={(e) => {
+                    const next = e.target.value;
+                    setPosLineFilter(next);
+                    setPosSelectedId("");
+                    setPosLine(next === "all" ? "" : next);
+                    setPosCustomLine("");
+                    setPosAllowManualPrice(false);
+                    setPosManualPrice("");
+                  }}
+                  title="Filtrar perfiles por línea"
+                  className="sm:col-span-5 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2.5 text-xs font-bold text-slate-700 outline-none focus:border-sky-500"
+                >
+                  <option value="all">Todas las Líneas</option>
+                  <option value="GENERAL">GENERAL</option>
+                  {knownLines.map((l) => (
+                    <option key={l} value={l}>
+                      {l}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase tracking-widest text-slate-400">
+                Seleccionar Ítem ({posCatalogMatches.length} resultados)
+              </label>
+              <select
+                value={
+                  posCategory === "aluminum"
+                    ? posSelectedProfile?.id || ""
+                    : posCategory === "glass"
+                      ? posSelectedGlass?.id || ""
+                      : posSelectedAccessory?.id || ""
+                }
+                onChange={(e) => {
+                  setPosSelectedId(e.target.value);
+                  setPosAllowManualPrice(false);
+                  setPosManualPrice("");
+                  if (posCategory === "aluminum") {
+                    const suggested = profileLinesMap.get(e.target.value)?.[0];
+                    setPosLine(
+                      posLineFilter !== "all"
+                        ? posLineFilter
+                        : suggested || "",
+                    );
+                    setPosCustomLine("");
+                  }
+                }}
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-bold text-slate-800 outline-none focus:border-sky-500"
+              >
+                {posCatalogOptions}
+              </select>
+            </div>
+
+            {/* Opciones específicas por rubro */}
+            {posCategory === "aluminum" && posSelectedProfile && (
+              <div className="space-y-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[9px] font-black uppercase text-slate-400">
+                      Línea de Perfil
+                    </label>
+                    <select
+                      value={
+                        posLine === "__CUSTOM__"
+                          ? "__CUSTOM__"
+                          : posEffectiveLine
+                      }
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setPosLine(val);
+                        if (val !== "__CUSTOM__") setPosCustomLine("");
+                      }}
+                      className="mt-1 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800 outline-none focus:border-sky-500"
+                    >
+                      <option value="GENERAL">GENERAL</option>
+                      {knownLines.map((l) => (
+                        <option key={l} value={l}>
+                          {l}
+                        </option>
+                      ))}
+                      {posEffectiveLine !== "GENERAL" &&
+                        posLine !== "__CUSTOM__" &&
+                        !knownLines.includes(posEffectiveLine) && (
+                          <option value={posEffectiveLine}>
+                            {posEffectiveLine}
+                          </option>
+                        )}
+                      <option value="__CUSTOM__">+ Otra Línea...</option>
+                    </select>
+                    {posLine === "__CUSTOM__" && (
+                      <input
+                        type="text"
+                        placeholder="Escribir línea..."
+                        value={posCustomLine}
+                        onChange={(e) => setPosCustomLine(e.target.value)}
+                        className="mt-1.5 w-full bg-white border border-sky-300 rounded-xl px-2.5 py-1.5 text-xs font-bold outline-none focus:border-sky-500"
+                      />
+                    )}
+                  </div>
+                  <div>
+                    <label className="text-[9px] font-black uppercase text-slate-400">
+                      Color / Acabado
+                    </label>
+                    <select
+                      value={posColorId}
+                      onChange={(e) => {
+                        setPosColorId(e.target.value);
+                        setPosAllowManualPrice(false);
+                        setPosManualPrice("");
+                      }}
+                      className="mt-1 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                    >
+                      <option value="default">Natural / Sin Tratamiento</option>
+                      {treatments.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Modalidad de Venta
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 mt-1">
+                    {(
+                      [
+                        { id: "barra", label: "Por Barra" },
+                        { id: "metro", label: "Por Metro (m)" },
+                        { id: "kg", label: "Por Kilo (Kg)" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setPosAluMode(m.id);
+                          setPosAllowManualPrice(false);
+                          setPosManualPrice("");
+                        }}
+                        className={`py-2 rounded-xl text-[10px] font-black uppercase border transition-all ${
+                          posAluMode === m.id
+                            ? "bg-sky-600 text-white border-sky-700"
+                            : "bg-white text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {posCategory === "glass" && posSelectedGlass && (
+              <div className="space-y-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Modalidad de Venta Vidrio
+                  </label>
+                  <div className="grid grid-cols-3 gap-2 mt-1">
+                    {(
+                      [
+                        { id: "corte", label: "Corte mm" },
+                        { id: "plancha", label: "Plancha" },
+                        { id: "m2", label: "Por m²" },
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => {
+                          setPosGlassMode(m.id);
+                          setPosAllowManualPrice(false);
+                          setPosManualPrice("");
+                        }}
+                        className={`py-2 rounded-xl text-[10px] font-black uppercase border transition-all ${
+                          posGlassMode === m.id
+                            ? "bg-blue-600 text-white border-blue-700"
+                            : "bg-white text-slate-600 border-slate-200"
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {posGlassMode === "corte" && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[9px] font-black uppercase text-slate-400">
+                        Ancho (mm)
+                      </label>
+                      <input
+                        type="number"
+                        value={posCutW}
+                        onChange={(e) => setPosCutW(e.target.value)}
+                        className="mt-1 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-mono font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[9px] font-black uppercase text-slate-400">
+                        Alto (mm)
+                      </label>
+                      <input
+                        type="number"
+                        value={posCutH}
+                        onChange={(e) => setPosCutH(e.target.value)}
+                        className="mt-1 w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-mono font-bold"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Cantidad + Precio Automático desde Base de Datos */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Cantidad ({posPreviewLine?.saleMode || "un"})
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0.01"
+                  value={posQty}
+                  onChange={(e) => setPosQty(e.target.value)}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-mono font-black outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <div className="flex items-center justify-between gap-1">
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    P. Unit. (Base Datos +{stockMargin}%)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = !posAllowManualPrice;
+                      setPosAllowManualPrice(next);
+                      if (!next) setPosManualPrice("");
+                    }}
+                    className={`text-[9px] font-black uppercase px-1.5 py-0.5 rounded transition-colors ${
+                      posAllowManualPrice
+                        ? "bg-amber-100 text-amber-800"
+                        : "text-slate-400 hover:text-slate-600"
+                    }`}
+                    title="Opcional: desbloquear precio manual para este ítem"
+                  >
+                    {posAllowManualPrice ? "Usar BD" : "Manual"}
+                  </button>
+                </div>
+                {posAllowManualPrice ? (
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder={
+                      posPreviewLine
+                        ? `$${posPreviewLine.suggestedUnitPrice.toLocaleString("es-AR")}`
+                        : "0.00"
+                    }
+                    value={posManualPrice}
+                    onChange={(e) => setPosManualPrice(e.target.value)}
+                    className="mt-1 w-full bg-amber-50 border border-amber-300 rounded-xl px-3 py-2 text-sm font-mono font-black text-amber-900 outline-none focus:border-amber-500"
+                  />
+                ) : (
+                  <div className="mt-1 w-full bg-slate-100 border border-slate-200 rounded-xl px-3 py-2 text-sm font-mono font-black text-slate-800 flex items-center justify-between">
+                    <span>
+                      $
+                      {posPreviewLine
+                        ? posPreviewLine.suggestedUnitPrice.toLocaleString("es-AR", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })
+                        : "0,00"}
+                    </span>
+                    <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-sky-100 text-sky-700">
+                      BD
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {posPreviewLine && (
+              <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1.5 text-xs">
+                <div className="flex items-center justify-between text-[11px] pb-1 border-b border-emerald-200/70">
+                  <span className="font-bold text-slate-600">
+                    Costo Base de Datos:
+                  </span>
+                  <span className="font-mono font-bold text-slate-800">
+                    $
+                    {(
+                      posPreviewLine.baseCostTotal /
+                      Math.max(0.0001, posPreviewLine.quantity)
+                    ).toLocaleString("es-AR", {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2,
+                    })}
+                    /{posPreviewLine.saleMode}
+                    {posCategory === "aluminum" && posSelectedProfile && (
+                      <span className="text-[10px] text-slate-500 ml-1">
+                        (Alu ${Number(config.aluminumPricePerKg || 0)} + Color $
+                        {Number(
+                          treatments.find((t) => t.id === posColorId)
+                            ?.pricePerKg || 0,
+                        )}
+                        /kg)
+                      </span>
+                    )}
+                    {posCategory === "glass" && posSelectedGlass && (
+                      <span className="text-[10px] text-slate-500 ml-1">
+                        (${Number(posSelectedGlass.pricePerM2 || 0)}/m²)
+                      </span>
+                    )}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-600">Stock actual:</span>
+                  <span
+                    className={`font-mono font-black ${
+                      (posMatchingStock?.quantity || 0) >=
+                      posPreviewLine.stockDeductionQty
+                        ? "text-emerald-700"
+                        : "text-amber-700"
+                    }`}
+                  >
+                    {posMatchingStock
+                      ? `${posMatchingStock.quantity.toFixed(2)} ${posMatchingStock.unit}`
+                      : `0 ${posPreviewLine.stockUnit} (Sin registro previo)`}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-600">
+                    Descuenta de stock:
+                  </span>
+                  <span className="font-mono font-bold text-slate-800">
+                    -{posPreviewLine.stockDeductionQty.toFixed(3)}{" "}
+                    {posPreviewLine.stockUnit}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between pt-1 border-t border-emerald-200/80">
+                  <span className="font-black uppercase text-[10px] text-emerald-800">
+                    Subtotal (+{stockMargin}%):
+                  </span>
+                  <span className="font-mono font-black text-base text-emerald-800">
+                    ${posPreviewLine.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleAddToCart}
+              disabled={!posPreviewLine}
+              className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-black uppercase text-xs tracking-widest shadow-md flex items-center justify-center gap-2 transition-all active:scale-98"
+            >
+              <Plus size={16} /> Agregar al Comprobante
+            </button>
+          </div>
+
+          {/* Derecha: Carrito & Confirmación */}
+          <div className="xl:col-span-7 bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg flex flex-col justify-between space-y-5">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <Receipt size={18} className="text-emerald-600" />
+                  <h3 className="text-xs font-black uppercase tracking-widest text-slate-800">
+                    {editingBudgetId
+                      ? `Editando Presupuesto ${editingBudgetNumber}`
+                      : "Comprobante de Venta Mostrador"}
+                  </h3>
+                </div>
+                <div className="flex items-center gap-3">
+                  {editingBudgetId && (
+                    <button
+                      onClick={() => resetPosForm()}
+                      className="text-[10px] font-black uppercase text-slate-500 hover:text-slate-800"
+                    >
+                      Nuevo / Cancelar edición
+                    </button>
+                  )}
+                  {cart.length > 0 && (
+                    <button
+                      onClick={() => setCart([])}
+                      className="text-[10px] font-black uppercase text-red-500 hover:underline"
+                    >
+                      Vaciar lista
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2">
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Cliente / Razón Social
+                  </label>
+                  <input
+                    type="text"
+                    value={saleClientName}
+                    onChange={(e) => setSaleClientName(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Teléfono (Opcional)
+                  </label>
+                  <input
+                    type="text"
+                    value={saleClientPhone}
+                    onChange={(e) => setSaleClientPhone(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              {cart.length === 0 ? (
+                <div className="py-16 text-center border-2 border-dashed border-slate-200 rounded-2xl text-slate-400 space-y-2">
+                  <ShoppingCart size={36} className="mx-auto opacity-30" />
+                  <p className="text-[11px] font-black uppercase tracking-widest">
+                    Agrega perfiles, vidrios o accesorios desde la izquierda
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                      <tr>
+                        <th className="p-3">Material / Línea / Color</th>
+                        <th className="p-3">Modo</th>
+                        <th className="p-3 text-center">Cant.</th>
+                        <th className="p-3 text-right">P. Unit.</th>
+                        <th className="p-3 text-right">Subtotal</th>
+                        <th className="p-3"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {cart.map((it) => (
+                        <tr key={it.id} className="hover:bg-slate-50/70">
+                          <td className="p-3">
+                            <div className="font-mono font-black text-slate-900">
+                              {it.code}
+                            </div>
+                            <div className="text-[11px] text-slate-600">
+                              {it.detail}
+                            </div>
+                            {it.category === "aluminum" && (
+                              <div className="text-[10px] font-bold text-sky-600">
+                                {it.line} · {it.colorName} (-
+                                {it.stockDeductionQty.toFixed(2)} barras)
+                              </div>
+                            )}
+                            {it.category === "glass" && (
+                              <div className="text-[10px] font-bold text-blue-600">
+                                -{it.stockDeductionQty.toFixed(2)} m²
+                                {it.saleMode === "corte" &&
+                                  ` (${it.cutWidthMm}x${it.cutHeightMm}mm)`}
+                              </div>
+                            )}
+                          </td>
+                          <td className="p-3 font-bold uppercase text-[10px] text-slate-600">
+                            {it.saleMode}
+                          </td>
+                          <td className="p-3 text-center font-mono font-black">
+                            {it.quantity}
+                          </td>
+                          <td className="p-3 text-right font-mono font-bold">
+                            <div>
+                              ${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </div>
+                            <div
+                              className={`text-[9px] font-black uppercase ${
+                                it.isManualPrice ? "text-amber-600" : "text-sky-600"
+                              }`}
+                            >
+                              {it.isManualPrice ? "Manual" : "Base Datos"}
+                            </div>
+                          </td>
+                          <td className="p-3 text-right font-mono font-black text-slate-900">
+                            ${it.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-3 text-right">
+                            <button
+                              onClick={() =>
+                                setCart((prev) =>
+                                  prev.filter((x) => x.id !== it.id),
+                                )
+                              }
+                              className="p-1 text-slate-300 hover:text-red-600"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-4 border-t-2 border-slate-100 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Descuento %
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={saleDiscountPct}
+                    onChange={(e) => setSaleDiscountPct(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Notas / Referencia
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Retira en mostrador, efectivo/transferencia..."
+                    value={saleNotes}
+                    onChange={(e) => setSaleNotes(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={saleIncludeTax}
+                      onChange={(e) => setSaleIncludeTax(e.target.checked)}
+                    />
+                    Sumar IVA ({config.taxRate || 21}%)
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoDownloadPdf}
+                      onChange={(e) => setAutoDownloadPdf(e.target.checked)}
+                    />
+                    Descargar PDF al confirmar
+                  </label>
+                </div>
+
+                <div className="text-right">
+                  <div className="text-[9px] font-black uppercase tracking-widest text-slate-400">
+                    Total Venta Mostrador
+                  </div>
+                  <div className="text-3xl font-black font-mono text-slate-900">
+                    ${cartTotals.total.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={handleSaveBudget}
+                  disabled={cart.length === 0 || isSubmittingSale}
+                  className="w-full py-3.5 rounded-2xl bg-sky-600 hover:bg-sky-700 disabled:opacity-40 text-white font-black uppercase text-xs tracking-widest shadow-md flex items-center justify-center gap-2 transition-all"
+                >
+                  <Save size={17} />{" "}
+                  {editingBudgetId
+                    ? "Actualizar Presupuesto"
+                    : "Guardar Presupuesto"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleFinalizeSale}
+                  disabled={cart.length === 0 || isSubmittingSale}
+                  className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-emerald-600 disabled:opacity-40 text-white font-black uppercase text-xs tracking-widest shadow-lg flex items-center justify-center gap-2 transition-all"
+                >
+                  <Check size={18} /> Confirmar Venta y Descontar Stock
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== TAB 3: VENTAS, PRESUPUESTOS, NOTAS DE CRÉDITO Y MOVIMIENTOS ==================== */}
+      {subTab === "history" && (
+        <div className="bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap gap-2">
+              <button
+                onClick={() => setHistorySubTab("sales")}
+                className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border ${
+                  historySubTab === "sales"
+                    ? "bg-emerald-600 text-white border-emerald-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Ventas Mostrador ({confirmedSales.length})
+              </button>
+              <button
+                onClick={() => setHistorySubTab("budgets")}
+                className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border ${
+                  historySubTab === "budgets"
+                    ? "bg-sky-600 text-white border-sky-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Presupuestos Guardados ({savedBudgets.length})
+              </button>
+              <button
+                onClick={() => setHistorySubTab("credit_notes")}
+                className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border ${
+                  historySubTab === "credit_notes"
+                    ? "bg-amber-600 text-white border-amber-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Notas de Crédito ({creditNotes.length})
+              </button>
+              <button
+                onClick={() => setHistorySubTab("movements")}
+                className={`px-4 py-2 rounded-xl text-[10px] font-black uppercase tracking-wider border ${
+                  historySubTab === "movements"
+                    ? "bg-slate-800 text-white border-slate-900"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Movimientos de Stock ({movements.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => openCreditNoteModal()}
+              className="px-4 py-2 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-300 text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RotateCcw size={14} /> Nueva Nota de Crédito (Devolución)
+            </button>
+          </div>
+
+          {historySubTab === "sales" ? (
+            confirmedSales.length === 0 ? (
+              <div className="py-12 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                Aún no hay ventas mostrador registradas
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                    <tr>
+                      <th className="p-3">Comprobante</th>
+                      <th className="p-3">Fecha</th>
+                      <th className="p-3">Cliente</th>
+                      <th className="p-3">Ítems</th>
+                      <th className="p-3 text-right">Total</th>
+                      <th className="p-3 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {confirmedSales.map((sale) => (
+                      <tr key={sale.id} className="hover:bg-slate-50">
+                        <td className="p-3 font-mono font-black text-sky-700">
+                          {sale.saleNumber}
+                        </td>
+                        <td className="p-3 text-slate-500 font-medium">
+                          {new Date(sale.createdAt).toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 font-bold text-slate-800">
+                          {sale.clientName}
+                        </td>
+                        <td className="p-3 text-slate-600">
+                          {sale.items.length} línea(s)
+                        </td>
+                        <td className="p-3 text-right font-mono font-black text-slate-900">
+                          ${sale.total.toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => openCreditNoteModal(sale)}
+                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                              title="Crear Nota de Crédito por devolución de material"
+                            >
+                              <RotateCcw size={12} /> Nota Crédito
+                            </button>
+                            <button
+                              onClick={() => generateCounterSalePDF(sale, config)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                            >
+                              <Download size={13} /> PDF
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : historySubTab === "budgets" ? (
+            savedBudgets.length === 0 ? (
+              <div className="py-12 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                No hay presupuestos guardados en Venta Mostrador
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                    <tr>
+                      <th className="p-3">Presupuesto</th>
+                      <th className="p-3">Fecha</th>
+                      <th className="p-3">Cliente</th>
+                      <th className="p-3">Ítems</th>
+                      <th className="p-3 text-right">Total</th>
+                      <th className="p-3 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {savedBudgets.map((budget) => (
+                      <tr key={budget.id} className="hover:bg-slate-50">
+                        <td className="p-3 font-mono font-black text-sky-700">
+                          {budget.saleNumber}
+                        </td>
+                        <td className="p-3 text-slate-500 font-medium">
+                          {new Date(budget.createdAt).toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 font-bold text-slate-800">
+                          {budget.clientName}
+                        </td>
+                        <td className="p-3 text-slate-600">
+                          {budget.items.length} línea(s)
+                        </td>
+                        <td className="p-3 text-right font-mono font-black text-slate-900">
+                          ${budget.total.toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => handleLoadBudgetToPos(budget)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                              title="Abrir en Venta Mostrador para editar con precios actualizados"
+                            >
+                              <Edit3 size={12} /> Editar
+                            </button>
+                            <button
+                              onClick={() =>
+                                handleConvertBudgetDirectlyToSale(budget)
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                              title="Confirmar como venta y descontar stock"
+                            >
+                              <Check size={12} /> Confirmar Venta
+                            </button>
+                            <button
+                              onClick={() =>
+                                generateCounterSalePDF(budget, config)
+                              }
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                            >
+                              <Download size={12} /> PDF
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (
+                                  window.confirm(
+                                    `¿Eliminar el presupuesto ${budget.saleNumber}?`,
+                                  )
+                                ) {
+                                  onDeleteCounterDocument(budget.id);
+                                }
+                              }}
+                              className="p-1.5 text-slate-300 hover:text-red-600 rounded-lg transition-colors"
+                              title="Eliminar presupuesto"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : historySubTab === "credit_notes" ? (
+            creditNotes.length === 0 ? (
+              <div className="py-12 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                No hay notas de crédito emitidas todavía
+              </div>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                    <tr>
+                      <th className="p-3">Nota de Crédito</th>
+                      <th className="p-3">Fecha</th>
+                      <th className="p-3">Cliente</th>
+                      <th className="p-3">Ref. Venta</th>
+                      <th className="p-3">Stock</th>
+                      <th className="p-3 text-right">Acreditado</th>
+                      <th className="p-3 text-right">PDF</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {creditNotes.map((nc) => (
+                      <tr key={nc.id} className="hover:bg-slate-50">
+                        <td className="p-3 font-mono font-black text-amber-700">
+                          {nc.saleNumber}
+                        </td>
+                        <td className="p-3 text-slate-500 font-medium">
+                          {new Date(nc.createdAt).toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 font-bold text-slate-800">
+                          {nc.clientName}
+                          {nc.notes && (
+                            <div className="text-[10px] font-normal text-slate-400 truncate max-w-[220px]">
+                              {nc.notes}
+                            </div>
+                          )}
+                        </td>
+                        <td className="p-3 font-mono text-slate-600">
+                          {nc.relatedSaleNumber || "Directa"}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                              nc.restockReturnedItems !== false
+                                ? "bg-emerald-100 text-emerald-700"
+                                : "bg-slate-100 text-slate-600"
+                            }`}
+                          >
+                            {nc.restockReturnedItems !== false
+                              ? "Reingresado"
+                              : "Sin reingreso"}
+                          </span>
+                        </td>
+                        <td className="p-3 text-right font-mono font-black text-amber-700">
+                          -${nc.total.toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3 text-right">
+                          <button
+                            onClick={() => generateCounterSalePDF(nc, config)}
+                            className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                          >
+                            <Download size={12} /> PDF
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )
+          ) : movements.length === 0 ? (
+            <div className="py-12 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+              Sin movimientos registrados todavía
+            </div>
+          ) : (
+            <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                  <tr>
+                    <th className="p-3">Fecha</th>
+                    <th className="p-3">Tipo</th>
+                    <th className="p-3">Línea · Código · Color</th>
+                    <th className="p-3 text-right">Variación</th>
+                    <th className="p-3 text-right">Saldo</th>
+                    <th className="p-3">Detalle / Obra</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {movements.slice(0, 200).map((m) => {
+                    const isPositive = m.delta >= 0;
+                    return (
+                      <tr key={m.id} className="hover:bg-slate-50">
+                        <td className="p-3 text-slate-500 font-medium whitespace-nowrap">
+                          {new Date(m.createdAt).toLocaleString("es-AR")}
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                              m.movementType === "entrada"
+                                ? "bg-emerald-100 text-emerald-700"
+                                : m.movementType === "devolucion"
+                                  ? "bg-teal-100 text-teal-800"
+                                  : m.movementType === "venta"
+                                    ? "bg-sky-100 text-sky-700"
+                                    : m.movementType === "salida_obra"
+                                      ? "bg-purple-100 text-purple-700"
+                                      : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {isPositive ? (
+                              <ArrowUpRight size={10} />
+                            ) : (
+                              <ArrowDownRight size={10} />
+                            )}
+                            {m.movementType === "entrada"
+                              ? "Ingreso"
+                              : m.movementType === "devolucion"
+                                ? "Devolución (NC)"
+                                : m.movementType === "venta"
+                                  ? "Venta Mostrador"
+                                  : m.movementType === "salida_obra"
+                                    ? "Descuento Obra"
+                                    : "Ajuste"}
+                          </span>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-mono font-black text-slate-800">
+                            {m.code}
+                            {m.line ? ` · ${m.line}` : ""}
+                            {m.colorName ? ` · ${m.colorName}` : ""}
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-[260px]">
+                            {m.detail}
+                          </div>
+                        </td>
+                        <td
+                          className={`p-3 text-right font-mono font-black ${
+                            isPositive ? "text-emerald-600" : "text-red-600"
+                          }`}
+                        >
+                          {isPositive ? "+" : ""}
+                          {m.delta.toFixed(2)} {m.unit}
+                        </td>
+                        <td className="p-3 text-right font-mono font-bold text-slate-700">
+                          {m.newQty.toFixed(2)} {m.unit}
+                        </td>
+                        <td className="p-3 text-slate-600">{m.note}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ==================== MODAL INGRESO / AJUSTE ==================== */}
+      {stockModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveStockEntry}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                Ingreso / Ajuste de Stock
+              </h3>
+              <button
+                type="button"
+                onClick={() => setStockModalOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: "aluminum", label: "Aluminio" },
+                  { id: "glass", label: "Vidrio" },
+                  { id: "accessory", label: "Accesorio" },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setModalCategory(c.id);
+                    setModalSearch("");
+                    setModalInputUnitMode("stock_unit");
+                    if (c.id === "aluminum") {
+                      const first = aluminum[0];
+                      setModalItemId(first?.id || "");
+                      setModalLine(
+                        (first && profileLinesMap.get(first.id)?.[0]) ||
+                          knownLines[0] ||
+                          "GENERAL",
+                      );
+                    } else if (c.id === "glass") {
+                      setModalItemId(glasses[0]?.id || "");
+                    } else {
+                      setModalItemId(accessories[0]?.id || "");
+                    }
+                  }}
+                  className={`py-2 rounded-xl text-[10px] font-black uppercase border ${
+                    modalCategory === c.id
+                      ? "bg-sky-600 text-white border-sky-700"
+                      : "bg-slate-50 text-slate-600 border-slate-200"
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Buscar en catálogo
+              </label>
+              <input
+                type="text"
+                placeholder="Filtrar por código o descripción..."
+                value={modalSearch}
+                onChange={(e) => setModalSearch(e.target.value)}
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold outline-none focus:border-sky-500"
+              />
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Material ({modalFilteredCatalog.length} opciones)
+              </label>
+              <select
+                value={resolvedModalItemId}
+                onChange={(e) => handleSelectModalItem(e.target.value)}
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-bold outline-none focus:border-sky-500"
+                required
+              >
+                {modalCatalogOptions}
+              </select>
+            </div>
+
+            {modalCategory === "aluminum" && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Línea (Discriminación)
+                  </label>
+                  <select
+                    value={modalLine}
+                    onChange={(e) => setModalLine(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  >
+                    <option value="GENERAL">GENERAL</option>
+                    {knownLines.map((l) => (
+                      <option key={l} value={l}>
+                        {l}
+                      </option>
+                    ))}
+                    <option value="__CUSTOM__">+ Otra Línea...</option>
+                  </select>
+                  {modalLine === "__CUSTOM__" && (
+                    <input
+                      type="text"
+                      placeholder="Nombre de línea (ej: Modena)"
+                      value={modalCustomLine}
+                      onChange={(e) => setModalCustomLine(e.target.value)}
+                      className="mt-1.5 w-full bg-white border border-sky-300 rounded-xl px-2.5 py-1.5 text-xs font-bold"
+                      required
+                    />
+                  )}
+                </div>
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Color / Acabado
+                  </label>
+                  <select
+                    value={modalColorId}
+                    onChange={(e) => setModalColorId(e.target.value)}
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  >
+                    <option value="default">Natural / Sin Tratamiento</option>
+                    {treatments.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Operación
+                </label>
+                <select
+                  value={modalMode}
+                  onChange={(e) =>
+                    setModalMode(e.target.value as "entrada" | "ajuste_exacto")
+                  }
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                >
+                  <option value="entrada">Sumar al stock (+)</option>
+                  <option value="ajuste_exacto">Fijar stock exacto (=)</option>
+                </select>
+              </div>
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Cargar en
+                </label>
+                <select
+                  value={modalInputUnitMode}
+                  onChange={(e) =>
+                    setModalInputUnitMode(
+                      e.target.value as "stock_unit" | "alt_unit",
+                    )
+                  }
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                >
+                  {modalCategory === "aluminum" && (
+                    <>
+                      <option value="stock_unit">Barras</option>
+                      <option value="alt_unit">Metros (m)</option>
+                    </>
+                  )}
+                  {modalCategory === "glass" && (
+                    <>
+                      <option value="stock_unit">m²</option>
+                      <option value="alt_unit">Planchas</option>
+                    </>
+                  )}
+                  {modalCategory === "accessory" && (
+                    <>
+                      <option value="stock_unit">Unidades (un)</option>
+                      <option value="alt_unit">Metros (ml)</option>
+                    </>
+                  )}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Cantidad
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={modalQty}
+                  onChange={(e) => setModalQty(e.target.value)}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-mono font-black"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Stock Mínimo Alerta
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  min="0"
+                  value={modalMinStock}
+                  onChange={(e) => setModalMinStock(e.target.value)}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm font-mono font-black"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Observación / Remito Proveedor
+              </label>
+              <input
+                type="text"
+                value={modalNote}
+                onChange={(e) => setModalNote(e.target.value)}
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+              />
+            </div>
+
+            <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 text-xs flex items-center justify-between">
+              <span className="font-bold text-slate-500">Stock actual exacto:</span>
+              <span className="font-mono font-black text-slate-900">
+                {modalExistingStock
+                  ? `${modalExistingStock.quantity.toFixed(2)} ${modalExistingStock.unit}`
+                  : "Nuevo registro (0)"}
+              </span>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setStockModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-black uppercase"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingStock}
+                className="flex-1 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-black uppercase shadow-md"
+              >
+                {isSubmittingStock ? "Guardando..." : "Confirmar"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL NOTA DE CRÉDITO POR DEVOLUCIÓN ==================== */}
+      {ncModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmCreditNoteSubmit}
+            className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <RotateCcw size={18} className="text-amber-600" />
+                <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                  Nota de Crédito por Devolución de Material
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNcModalOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setNcSourceType("from_sale")}
+                className={`py-2 rounded-xl text-[10px] font-black uppercase border ${
+                  ncSourceType === "from_sale"
+                    ? "bg-amber-600 text-white border-amber-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Sobre Venta Registrada ({confirmedSales.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setNcSourceType("direct")}
+                className={`py-2 rounded-xl text-[10px] font-black uppercase border ${
+                  ncSourceType === "direct"
+                    ? "bg-amber-600 text-white border-amber-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                Devolución Directa de Catálogo
+              </button>
+            </div>
+
+            {ncSourceType === "from_sale" ? (
+              <div className="space-y-3">
+                {confirmedSales.length === 0 ? (
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-500 text-center">
+                    No hay ventas mostrador registradas. Usa "Devolución Directa de Catálogo".
+                  </div>
+                ) : (
+                  <>
+                    <div>
+                      <label className="text-[9px] font-black uppercase text-slate-400">
+                        Venta Mostrador Original
+                      </label>
+                      <select
+                        value={ncSourceSaleId}
+                        onChange={(e) => {
+                          const id = e.target.value;
+                          setNcSourceSaleId(id);
+                          const found = confirmedSales.find((s) => s.id === id);
+                          if (found) {
+                            const init: Record<string, string> = {};
+                            found.items.forEach((it) => {
+                              init[it.id] = "0";
+                            });
+                            setNcReturnQtys(init);
+                            setNcClientName(found.clientName || "Consumidor Final");
+                            setNcClientPhone(found.clientPhone || "");
+                          }
+                        }}
+                        className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-bold"
+                      >
+                        {confirmedSales.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.saleNumber} — {s.clientName} ($
+                            {s.total.toLocaleString("es-AR")})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {selectedNcSourceSale && (
+                      <div className="border border-slate-200 rounded-2xl overflow-hidden">
+                        <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+                          <span className="text-[9px] font-black uppercase text-slate-500">
+                            Selecciona cantidades a devolver
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const all: Record<string, string> = {};
+                              selectedNcSourceSale.items.forEach((it) => {
+                                all[it.id] = String(it.quantity);
+                              });
+                              setNcReturnQtys(all);
+                            }}
+                            className="text-[10px] font-black uppercase text-amber-700 hover:underline"
+                          >
+                            Devolver toda la venta
+                          </button>
+                        </div>
+                        <div className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+                          {selectedNcSourceSale.items.map((it) => (
+                            <div
+                              key={it.id}
+                              className="p-3 flex items-center justify-between gap-3 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-mono font-black text-slate-900">
+                                  {it.code}{" "}
+                                  <span className="font-sans font-semibold text-slate-600">
+                                    — {it.detail}
+                                  </span>
+                                </div>
+                                <div className="text-[10px] text-slate-500">
+                                  Vendido: {it.quantity} {it.saleMode} ($
+                                  {it.unitPrice.toLocaleString("es-AR")} c/u)
+                                  {it.category === "aluminum" &&
+                                    ` · ${it.line || ""} ${it.colorName || ""}`}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[9px] font-black uppercase text-slate-400">
+                                  Devuelve:
+                                </span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  min="0"
+                                  max={it.quantity}
+                                  value={ncReturnQtys[it.id] ?? "0"}
+                                  onChange={(e) =>
+                                    setNcReturnQtys((prev) => ({
+                                      ...prev,
+                                      [it.id]: e.target.value,
+                                    }))
+                                  }
+                                  className="w-20 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5 text-right font-mono font-black"
+                                />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-3 p-3.5 bg-slate-50 rounded-2xl border border-slate-200">
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: "aluminum", label: "Aluminio" },
+                      { id: "glass", label: "Vidrio" },
+                      { id: "accessory", label: "Accesorio" },
+                    ] as const
+                  ).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setNcDirectCat(c.id);
+                        setNcDirectSearch("");
+                        if (c.id === "aluminum") {
+                          const first = aluminum[0];
+                          setNcDirectItemId(first?.id || "");
+                          setNcDirectLine(
+                            (first && profileLinesMap.get(first.id)?.[0]) ||
+                              knownLines[0] ||
+                              "GENERAL",
+                          );
+                        } else if (c.id === "glass") {
+                          setNcDirectItemId(glasses[0]?.id || "");
+                        } else {
+                          setNcDirectItemId(accessories[0]?.id || "");
+                        }
+                      }}
+                      className={`py-1.5 rounded-xl text-[10px] font-black uppercase border ${
+                        ncDirectCat === c.id
+                          ? "bg-slate-800 text-white border-slate-900"
+                          : "bg-white text-slate-600 border-slate-200"
+                      }`}
+                    >
+                      {c.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Buscar código o descripción..."
+                    value={ncDirectSearch}
+                    onChange={(e) => setNcDirectSearch(e.target.value)}
+                    className="bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+                  />
+                  <select
+                    value={resolvedNcDirectItemId}
+                    onChange={(e) => {
+                      setNcDirectItemId(e.target.value);
+                      if (ncDirectCat === "aluminum") {
+                        const l = profileLinesMap.get(e.target.value)?.[0];
+                        if (l) setNcDirectLine(l);
+                      }
+                    }}
+                    className="bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                  >
+                    {ncDirectCatalogOptions}
+                  </select>
+                </div>
+                {ncDirectCat === "aluminum" && (
+                  <div className="space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      <select
+                        value={ncDirectLine}
+                        onChange={(e) => {
+                          setNcDirectLine(e.target.value);
+                          if (e.target.value !== "__CUSTOM__") {
+                            setNcDirectCustomLine("");
+                          }
+                        }}
+                        className="bg-white border border-slate-200 rounded-xl px-2.5 py-1.5 text-xs font-bold"
+                      >
+                        <option value="GENERAL">GENERAL</option>
+                        {knownLines.map((l) => (
+                          <option key={l} value={l}>
+                            {l}
+                          </option>
+                        ))}
+                        {ncDirectLine !== "GENERAL" &&
+                          ncDirectLine !== "__CUSTOM__" &&
+                          !knownLines.includes(ncDirectLine) && (
+                            <option value={ncDirectLine}>{ncDirectLine}</option>
+                          )}
+                        <option value="__CUSTOM__">+ Otra Línea...</option>
+                      </select>
+                      <select
+                        value={ncDirectColorId}
+                        onChange={(e) => setNcDirectColorId(e.target.value)}
+                        className="bg-white border border-slate-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        <option value="default">Natural</option>
+                        {treatments.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={ncDirectAluMode}
+                        onChange={(e) =>
+                          setNcDirectAluMode(e.target.value as AluminumSaleMode)
+                        }
+                        className="bg-white border border-slate-200 rounded-xl px-2 py-1.5 text-xs font-bold"
+                      >
+                        <option value="barra">Barras</option>
+                        <option value="metro">Metros</option>
+                        <option value="kg">Kg</option>
+                      </select>
+                    </div>
+                    {ncDirectLine === "__CUSTOM__" && (
+                      <input
+                        type="text"
+                        placeholder="Escribir nombre de línea..."
+                        value={ncDirectCustomLine}
+                        onChange={(e) => setNcDirectCustomLine(e.target.value)}
+                        className="w-full bg-white border border-sky-300 rounded-xl px-2.5 py-1.5 text-xs font-bold"
+                      />
+                    )}
+                  </div>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    step="any"
+                    min="0.01"
+                    value={ncDirectQty}
+                    onChange={(e) => setNcDirectQty(e.target.value)}
+                    className="w-28 bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-black"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddDirectReturnItem}
+                    className="px-4 py-2 rounded-xl bg-amber-600 text-white text-[10px] font-black uppercase flex items-center gap-1"
+                  >
+                    <Plus size={14} /> Agregar a devolución
+                  </button>
+                </div>
+                {ncDirectItems.length > 0 && (
+                  <div className="space-y-1">
+                    {ncDirectItems.map((it) => (
+                      <div
+                        key={it.id}
+                        className="flex items-center justify-between bg-white px-3 py-1.5 rounded-xl border border-slate-200 text-xs"
+                      >
+                        <span className="font-bold">
+                          {it.code} · {it.quantity} {it.saleMode} (+
+                          {it.stockDeductionQty.toFixed(2)} {it.stockUnit})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-black">
+                            ${it.subtotal.toLocaleString("es-AR")}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNcDirectItems((prev) =>
+                                prev.filter((x) => x.id !== it.id),
+                              )
+                            }
+                            className="text-slate-400 hover:text-red-600"
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Cliente
+                </label>
+                <input
+                  type="text"
+                  value={ncClientName}
+                  onChange={(e) => setNcClientName(e.target.value)}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Motivo de la devolución
+                </label>
+                <input
+                  type="text"
+                  value={ncNotes}
+                  onChange={(e) => setNcNotes(e.target.value)}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+              <div className="space-y-1.5">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ncRestock}
+                    onChange={(e) => setNcRestock(e.target.checked)}
+                  />
+                  Reingresar materiales devueltos al Stock
+                </label>
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ncAutoPdf}
+                    onChange={(e) => setNcAutoPdf(e.target.checked)}
+                  />
+                  Descargar Nota de Crédito en PDF
+                </label>
+              </div>
+              <div className="text-right">
+                <div className="text-[9px] font-black uppercase tracking-widest text-amber-800">
+                  Total Acreditado ({ncComputedPreview.items.length} ítem/s)
+                </div>
+                <div className="text-2xl font-black font-mono text-amber-900">
+                  ${ncComputedPreview.total.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setNcModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-black uppercase"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  ncComputedPreview.items.length === 0 || isSubmittingNc
+                }
+                className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
+              >
+                {isSubmittingNc
+                  ? "Emitiendo..."
+                  : ncRestock
+                    ? "Emitir NC y Reingresar Stock"
+                    : "Emitir Nota de Crédito"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL SQL SUPABASE ==================== */}
+      {showSqlModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                Sincronización Cloud de Stock (Supabase SQL)
+              </h3>
+              <button
+                onClick={() => setShowSqlModal(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Actualmente el stock funciona y se guarda de forma local en este navegador. Para sincronizar Inventario, Movimientos y Ventas Mostrador entre todos tus dispositivos en la nube, ejecuta el archivo{" "}
+              <span className="font-mono font-bold text-sky-700">stock_schema.sql</span> en el{" "}
+              <span className="font-bold">SQL Editor</span> de tu proyecto Supabase.
+            </p>
+            <pre className="bg-slate-900 text-slate-100 p-3 rounded-2xl text-[10px] font-mono overflow-x-auto max-h-48">
+              {SQL_SNIPPET}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => {
+                  navigator.clipboard?.writeText(SQL_SNIPPET);
+                  setCopiedSql(true);
+                  setTimeout(() => setCopiedSql(false), 2000);
+                }}
+                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-black uppercase flex items-center gap-1.5"
+              >
+                <Copy size={14} /> {copiedSql ? "Copiado" : "Copiar Referencia"}
+              </button>
+              <button
+                onClick={() => setShowSqlModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-black uppercase"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export default StockSalesModule;

@@ -148,6 +148,37 @@ async function safeUpsert(
   return { data: records, error: null };
 }
 
+async function fetchAllRowsPaginated(
+  table: string,
+  selectColumns: string,
+  userId?: string,
+): Promise<{ data: any[] | null; error: any }> {
+  const pageSize = 1000;
+  const allRows: any[] = [];
+  let from = 0;
+
+  while (true) {
+    let query = supabase
+      .from(table)
+      .select(selectColumns)
+      .range(from, from + pageSize - 1);
+    if (userId) {
+      query = query.eq("user_id", userId);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      return { data: null, error };
+    }
+    if (!data || data.length === 0) break;
+    allRows.push(...data);
+    if (data.length < pageSize) break;
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
+
 // Borra de forma segura (sin límites de longitud de URL) los registros obsoletos que no están en validRefs
 async function deleteStaleUserRows(
   table: string,
@@ -159,11 +190,11 @@ async function deleteStaleUserRows(
     return { error };
   }
 
-  const { data: existing, error: fetchErr } = await supabase
-    .from(table)
-    .select("id, master_ref")
-    .eq("user_id", userId)
-    .limit(50000);
+  const { data: existing, error: fetchErr } = await fetchAllRowsPaginated(
+    table,
+    "id, master_ref",
+    userId,
+  );
 
   if (fetchErr) {
     return { error: fetchErr };
@@ -405,21 +436,21 @@ export const pullUpdatesFromMaster = async (userId: string) => {
   const errors: string[] = [];
 
   for (const t of masterTables) {
-    const { data: masters, error: fetchErr } = await supabase
-      .from(t.master)
-      .select("*")
-      .limit(50000);
+    const { data: masters, error: fetchErr } = await fetchAllRowsPaginated(
+      t.master,
+      "*",
+    );
     if (fetchErr) {
       errors.push(fetchErr.message);
       continue;
     }
 
     if (masters && masters.length > 0) {
-      const { data: existingUserItems } = await supabase
-        .from(t.user)
-        .select("master_ref")
-        .eq("user_id", userId)
-        .limit(50000);
+      const { data: existingUserItems } = await fetchAllRowsPaginated(
+        t.user,
+        "master_ref",
+        userId,
+      );
       const existingRefs = new Set(
         (existingUserItems || []).map((ei) => ei.master_ref),
       );
@@ -584,11 +615,8 @@ export const applyBulkPriceIncrease = async (
     try {
       // 1. Base de datos completa de Vidrios ($/m2)
       if (Number.isFinite(glassPct) && glassPct !== 0) {
-        const { data: glassRows, error: glassFetchErr } = await supabase
-          .from("materiales_vidrios_usuario")
-          .select("*")
-          .eq("user_id", userId)
-          .limit(50000);
+        const { data: glassRows, error: glassFetchErr } =
+          await fetchAllRowsPaginated("materiales_vidrios_usuario", "*", userId);
 
         if (glassFetchErr) {
           errors.push(`Vidrios (${userId}): ${glassFetchErr.message}`);
@@ -651,11 +679,8 @@ export const applyBulkPriceIncrease = async (
 
       // 3. Base de datos completa de Accesorios (por unidad)
       if (Number.isFinite(accPct) && accPct !== 0) {
-        const { data: accRows, error: accFetchErr } = await supabase
-          .from("materiales_accesorios_usuario")
-          .select("*")
-          .eq("user_id", userId)
-          .limit(50000);
+        const { data: accRows, error: accFetchErr } =
+          await fetchAllRowsPaginated("materiales_accesorios_usuario", "*", userId);
 
         if (accFetchErr) {
           errors.push(`Accesorios (${userId}): ${accFetchErr.message}`);

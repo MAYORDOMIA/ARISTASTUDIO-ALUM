@@ -16,6 +16,9 @@ import {
   X,
   Wallet,
   Globe,
+  Boxes,
+  Check,
+  AlertTriangle,
 } from "lucide-react";
 import {
   Quote,
@@ -27,6 +30,7 @@ import {
   DVHInput,
   Treatment,
   BlindPanel,
+  StockItem,
 } from "../types";
 import {
   generateClientDetailedPDF,
@@ -37,6 +41,10 @@ import {
   generateCostsPDF,
 } from "../services/pdfGenerator";
 import { calculateCompositePrice, formatCompositeName } from "../services/calculator";
+import {
+  extractQuoteMaterialsForStock,
+  findMatchingStockItem,
+} from "../services/stockService";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
 interface Props {
   quotes: Quote[];
@@ -50,6 +58,11 @@ interface Props {
   treatments: Treatment[];
   blindPanels: BlindPanel[];
   onEditQuote: (quote: Quote) => void;
+  stockItems?: StockItem[];
+  onDeductQuoteStock?: (
+    quote: Quote,
+    aluMode: "exact_meters" | "rounded_bars",
+  ) => Promise<void>;
 }
 const QuotesHistory: React.FC<Props> = ({
   quotes,
@@ -63,10 +76,45 @@ const QuotesHistory: React.FC<Props> = ({
   treatments,
   blindPanels,
   onEditQuote,
+  stockItems = [],
+  onDeductQuoteStock,
 }) => {
   const [search, setSearch] = useState("");
   const [selectedQuote, setSelectedQuote] = useState<Quote | null>(null);
+  const [stockModalQuote, setStockModalQuote] = useState<Quote | null>(null);
+  const [aluDeductMode, setAluDeductMode] = useState<
+    "exact_meters" | "rounded_bars"
+  >("exact_meters");
+  const [isDeducting, setIsDeducting] = useState(false);
   const detailRef = useRef<HTMLDivElement>(null);
+
+  const getDeductedAt = (q: Quote): string | undefined =>
+    q.stockDeductedAt || config.stockDeductedQuotes?.[q.id];
+
+  const stockModalRequirements = React.useMemo(() => {
+    if (!stockModalQuote) return [];
+    return extractQuoteMaterialsForStock(
+      stockModalQuote,
+      recipes,
+      aluminum,
+      accessories,
+      glasses,
+      dvhInputs,
+      config,
+      blindPanels,
+      treatments,
+    );
+  }, [
+    stockModalQuote,
+    recipes,
+    aluminum,
+    accessories,
+    glasses,
+    dvhInputs,
+    config,
+    blindPanels,
+    treatments,
+  ]);
 
   useEffect(() => {
     if (selectedQuote && window.innerWidth < 1280 && detailRef.current) {
@@ -246,6 +294,11 @@ const QuotesHistory: React.FC<Props> = ({
                           <Globe size={9} /> Web
                         </span>
                       )}
+                      {getDeductedAt(q) && (
+                        <span className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200 flex items-center gap-1 shrink-0">
+                          <Check size={9} /> Stock Desc.
+                        </span>
+                      )}
                     </div>
                     <div className="text-[9px] text-slate-400 font-bold uppercase tracking-widest flex items-center gap-2">
                       ID: {q.id.substring(0, 8)} | {q.items.length} ÍTEMS
@@ -413,6 +466,48 @@ const QuotesHistory: React.FC<Props> = ({
                       </div>
                     </div>
                   </button>
+                  {onDeductQuoteStock && (
+                    <button
+                      onClick={() => setStockModalQuote(selectedQuote)}
+                      className={`col-span-2 lg:col-span-3 flex items-center justify-between gap-3 p-4 rounded-2xl border-2 transition-all group shadow-sm ${
+                        getDeductedAt(selectedQuote)
+                          ? "bg-emerald-50 border-emerald-300 hover:border-emerald-600"
+                          : "bg-purple-50 border-purple-200 hover:border-purple-600"
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center border-2 transition-all shrink-0 ${
+                            getDeductedAt(selectedQuote)
+                              ? "bg-emerald-600 text-white border-emerald-700"
+                              : "bg-purple-600/10 text-purple-700 border-purple-600/20 group-hover:bg-purple-600 group-hover:text-white"
+                          }`}
+                        >
+                          {getDeductedAt(selectedQuote) ? (
+                            <Check size={20} />
+                          ) : (
+                            <Boxes size={20} />
+                          )}
+                        </div>
+                        <div className="text-left">
+                          <div className="text-[10px] lg:text-xs font-black text-slate-800 uppercase tracking-widest leading-tight">
+                            {getDeductedAt(selectedQuote)
+                              ? "Stock Ya Descontado (Ver / Reaplicar)"
+                              : "Descontar Materiales de Stock"}
+                          </div>
+                          <div className="text-[9px] text-slate-500 font-bold uppercase mt-0.5">
+                            {getDeductedAt(selectedQuote)
+                              ? `Aplicado el ${formatDate(getDeductedAt(selectedQuote)!)}`
+                              : "Descuenta Perfiles (Línea/Código/Color), Vidrios y Accesorios"}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight
+                        size={18}
+                        className="text-slate-400 group-hover:translate-x-1 transition-transform"
+                      />
+                    </button>
+                  )}
                 </div>
                 <div className="order-2 flex-1 bg-slate-50 border-2 border-slate-200 rounded-3xl p-4 lg:p-6 overflow-y-auto custom-scrollbar space-y-3 shadow-inner">
                 <h4 className="text-[10px] font-black text-slate-400 uppercase tracking-[0.3em] mb-4">
@@ -589,6 +684,187 @@ const QuotesHistory: React.FC<Props> = ({
           )}
         </div>
       </div>
+
+      {/* Modal de Confirmación de Descuento de Stock */}
+      {stockModalQuote && onDeductQuoteStock && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-4xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden animate-in zoom-in-95 duration-200">
+            <div className="p-5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-purple-600 text-white flex items-center justify-center">
+                  <Boxes size={20} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                    Descontar Materiales de Stock
+                  </h3>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase">
+                    Obra: {stockModalQuote.clientName}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setStockModalQuote(null)}
+                className="p-2 rounded-xl hover:bg-slate-200 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto custom-scrollbar space-y-4 flex-1">
+              {getDeductedAt(stockModalQuote) && (
+                <div className="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold flex items-center gap-2">
+                  <AlertTriangle size={16} className="shrink-0" />
+                  <span>
+                    Esta obra ya tuvo un descuento de stock el{" "}
+                    {formatDate(getDeductedAt(stockModalQuote)!)}. Si confirmas de nuevo, volverá a descontar los materiales.
+                  </span>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-200">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-600">
+                  Criterio de descuento en Aluminio:
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAluDeductMode("exact_meters")}
+                    className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase border ${
+                      aluDeductMode === "exact_meters"
+                        ? "bg-sky-600 text-white border-sky-700"
+                        : "bg-white text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    Metros Exactos (Fracción Barra)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAluDeductMode("rounded_bars")}
+                    className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase border ${
+                      aluDeductMode === "rounded_bars"
+                        ? "bg-sky-600 text-white border-sky-700"
+                        : "bg-white text-slate-600 border-slate-200"
+                    }`}
+                  >
+                    Barras Enteras Redondeadas
+                  </button>
+                </div>
+              </div>
+
+              {stockModalRequirements.length === 0 ? (
+                <div className="py-10 text-center text-xs font-bold uppercase text-slate-400">
+                  No se detectaron materiales cuantificables en esta cotización.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                      <tr>
+                        <th className="p-2.5">Rubro</th>
+                        <th className="p-2.5">Línea · Código · Color</th>
+                        <th className="p-2.5 text-right">Requerido</th>
+                        <th className="p-2.5 text-right">En Stock</th>
+                        <th className="p-2.5 text-right">Saldo Post-Desc.</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {stockModalRequirements.map((req) => {
+                        const existing = findMatchingStockItem(stockItems, {
+                          category: req.category,
+                          itemId: req.itemId,
+                          code: req.code,
+                          line: req.line,
+                          colorId: req.colorId,
+                        });
+                        const currentQty = existing?.quantity ?? 0;
+                        const deductQty =
+                          req.category === "aluminum" &&
+                          aluDeductMode === "rounded_bars"
+                            ? req.requiredRoundedBars || req.requiredQty
+                            : req.requiredQty;
+                        const afterQty = currentQty - deductQty;
+                        return (
+                          <tr key={req.key} className="hover:bg-slate-50">
+                            <td className="p-2.5 text-[10px] font-black uppercase text-slate-500">
+                              {req.category === "aluminum"
+                                ? "Aluminio"
+                                : req.category === "glass"
+                                  ? "Vidrio"
+                                  : "Accesorio"}
+                            </td>
+                            <td className="p-2.5">
+                              <div className="font-mono font-black text-slate-900">
+                                {req.code}
+                                {req.line ? ` · ${req.line}` : ""}
+                                {req.colorName ? ` · ${req.colorName}` : ""}
+                              </div>
+                              <div className="text-[11px] text-slate-500 truncate max-w-[260px]">
+                                {req.detail}
+                              </div>
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-black text-purple-700">
+                              -{deductQty.toFixed(req.category === "accessory" ? 0 : 2)}{" "}
+                              {req.unit}
+                              {req.category === "aluminum" && req.totalMeters !== undefined && (
+                                <div className="text-[10px] text-slate-400">
+                                  ({req.totalMeters.toFixed(2)} m)
+                                </div>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold text-slate-700">
+                              {existing
+                                ? `${currentQty.toFixed(2)} ${existing.unit}`
+                                : "0 (Sin alta)"}
+                            </td>
+                            <td
+                              className={`p-2.5 text-right font-mono font-black ${
+                                afterQty < 0 ? "text-red-600" : "text-emerald-700"
+                              }`}
+                            >
+                              {afterQty.toFixed(2)} {req.unit}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="p-5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setStockModalQuote(null)}
+                className="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-black uppercase text-slate-600"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeducting || stockModalRequirements.length === 0}
+                onClick={async () => {
+                  if (!stockModalQuote) return;
+                  setIsDeducting(true);
+                  try {
+                    await onDeductQuoteStock(stockModalQuote, aluDeductMode);
+                    setStockModalQuote(null);
+                  } finally {
+                    setIsDeducting(false);
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-40 text-white text-xs font-black uppercase tracking-widest shadow-md flex items-center gap-2"
+              >
+                <Check size={16} />
+                {isDeducting
+                  ? "Descontando..."
+                  : "Confirmar Descuento de Stock"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
