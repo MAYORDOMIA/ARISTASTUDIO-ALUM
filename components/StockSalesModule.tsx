@@ -1292,7 +1292,7 @@ const StockSalesModule: React.FC<Props> = ({
   };
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-300">
+    <div className="space-y-[15px] animate-in fade-in duration-300">
       {/* Header Principal + Índice de Ganancia Independiente */}
       <div className="bg-white px-4 py-1.5 xl:h-[45px] rounded-2xl border border-slate-200 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -1411,43 +1411,43 @@ const StockSalesModule: React.FC<Props> = ({
       </div>
 
       {/* Sub-Navegación */}
-      <div className="flex flex-wrap gap-2 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm w-fit">
+      <div className="flex flex-wrap items-center gap-2 bg-white px-2.5 py-1.5 h-[42px] rounded-2xl border border-slate-200 shadow-xs w-fit">
         <button
           onClick={() => setSubTab("inventory")}
-          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
             subTab === "inventory"
-              ? "bg-sky-600 text-white shadow-md"
+              ? "bg-sky-600 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
           }`}
         >
-          <Package size={16} /> Inventario ({mergedInventoryRows.length})
+          <Package size={14} /> Inventario ({mergedInventoryRows.length})
         </button>
         <button
           onClick={() => setSubTab("pos")}
-          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
             subTab === "pos"
-              ? "bg-emerald-600 text-white shadow-md"
+              ? "bg-emerald-600 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
           }`}
         >
-          <ShoppingCart size={16} /> Venta Mostrador
+          <ShoppingCart size={14} /> Venta Mostrador
           {cart.length > 0 && (
-            <span className="bg-white text-emerald-700 px-2 py-0.5 rounded-full text-[9px] font-black">
+            <span className="bg-white text-emerald-700 px-1.5 py-0.2 rounded-full text-[8px] font-black">
               {cart.length}
             </span>
           )}
         </button>
         <button
           onClick={() => setSubTab("history")}
-          className={`px-4 py-2.5 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center gap-2 transition-all ${
+          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
             subTab === "history"
-              ? "bg-slate-800 text-white shadow-md"
+              ? "bg-slate-900 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
           }`}
         >
-          <History size={16} /> Ventas, Presupuestos y NC
+          <History size={14} /> Ventas, Presupuestos y NC
           {savedBudgets.length > 0 && (
-            <span className="bg-amber-400 text-slate-900 px-2 py-0.5 rounded-full text-[9px] font-black">
+            <span className="bg-amber-400 text-slate-900 px-1.5 py-0.2 rounded-full text-[8px] font-black">
               {savedBudgets.length}
             </span>
           )}
