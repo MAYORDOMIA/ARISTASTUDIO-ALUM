@@ -5217,11 +5217,11 @@ export const generateCounterSalePDF = (
     doc.setFontSize(10);
     doc.setFont("helvetica", "bold");
     doc.setTextColor(180, 83, 9);
-    doc.text(
-      `NOTA DE CRÉDITO POR DEVOLUCIÓN N° ${sale.saleNumber}`,
-      15,
-      currentY,
-    );
+    const ncLabel =
+      sale.creditKind === "cambio"
+        ? `NOTA DE CRÉDITO / CAMBIO N° ${sale.saleNumber}`
+        : `NOTA DE CRÉDITO POR DEVOLUCIÓN N° ${sale.saleNumber}`;
+    doc.text(ncLabel, 15, currentY);
     if (sale.relatedSaleNumber) {
       doc.setFontSize(8.5);
       doc.setFont("helvetica", "normal");
@@ -5230,6 +5230,18 @@ export const generateCounterSalePDF = (
         align: "right",
       });
     }
+    currentY += 6;
+  } else if (sale.deliveryStatus && sale.deliveryStatus !== "entregado") {
+    doc.setFontSize(9);
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(180, 83, 9);
+    doc.text(
+      `COMPROBANTE N° ${sale.saleNumber} — ENTREGA: ${
+        sale.deliveryStatus === "parcial" ? "PARCIAL" : "PENDIENTE DE RETIRO"
+      }`,
+      15,
+      currentY,
+    );
     currentY += 6;
   }
 

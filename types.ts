@@ -20,6 +20,8 @@ export interface GlobalConfig {
   webQuoterPlanActive?: boolean;
   profileImageVersions?: Record<string, string>;
   stockSalesMarginPercentage?: number;
+  stockGeneralDiscountPercentage?: number;
+  stockClientsMirror?: StockClient[];
   stockDeductedQuotes?: Record<string, string>;
   stockModulePlanActive?: boolean;
 }
@@ -399,6 +401,37 @@ export type StockMovementType =
 
 export type CounterDocumentType = "venta" | "presupuesto" | "nota_credito";
 
+export type DeliveryStatus = "entregado" | "parcial" | "pendiente";
+
+export interface StockClient {
+  id: string;
+  name: string;
+  phone?: string;
+  cuitDni?: string;
+  address?: string;
+  email?: string;
+  notes?: string;
+  useIndividualDiscount?: boolean;
+  individualDiscountPercentage?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StockDeliveryItemEntry {
+  saleItemId: string;
+  code: string;
+  detail: string;
+  quantity: number;
+  unit: string;
+}
+
+export interface StockDeliveryRecord {
+  id: string;
+  date: string;
+  note?: string;
+  items: StockDeliveryItemEntry[];
+}
+
 export interface StockItem {
   id: string;
   category: StockCategory;
@@ -451,6 +484,7 @@ export interface CounterSaleItem {
   colorName?: string;
   saleMode: AluminumSaleMode | GlassSaleMode | "unidad";
   quantity: number; // Cantidad ingresada en la modalidad elegida (ej: barras, metros, kg, planchas, cortes, unidades)
+  deliveredQty?: number; // Cantidad ya entregada al cliente (en la unidad de quantity)
   cutWidthMm?: number;
   cutHeightMm?: number;
   barLength?: number;
@@ -468,11 +502,15 @@ export interface CounterSale {
   id: string;
   saleNumber: string;
   documentType?: CounterDocumentType;
+  creditKind?: "devolucion" | "cambio";
   relatedSaleId?: string;
   relatedSaleNumber?: string;
   restockReturnedItems?: boolean;
+  clientId?: string;
   clientName: string;
   clientPhone?: string;
+  deliveryStatus?: DeliveryStatus;
+  deliveries?: StockDeliveryRecord[];
   items: CounterSaleItem[];
   marginPercentage: number;
   discountPercentage: number;

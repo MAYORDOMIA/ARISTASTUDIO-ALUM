@@ -81,15 +81,41 @@ CREATE TABLE IF NOT EXISTS public.ventas_mostrador (
 
 ALTER TABLE public.ventas_mostrador
   ADD COLUMN IF NOT EXISTS document_type text NOT NULL DEFAULT 'venta',
+  ADD COLUMN IF NOT EXISTS credit_kind text DEFAULT 'devolucion',
   ADD COLUMN IF NOT EXISTS related_sale_id text,
   ADD COLUMN IF NOT EXISTS related_sale_number text,
-  ADD COLUMN IF NOT EXISTS restock_returned_items boolean NOT NULL DEFAULT true;
+  ADD COLUMN IF NOT EXISTS restock_returned_items boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS client_id text,
+  ADD COLUMN IF NOT EXISTS delivery_status text NOT NULL DEFAULT 'entregado',
+  ADD COLUMN IF NOT EXISTS deliveries jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_ventas_mostrador_user_date ON public.ventas_mostrador(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.stock_clientes (
+  id text PRIMARY KEY,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  name text NOT NULL,
+  phone text DEFAULT '',
+  cuit_dni text DEFAULT '',
+  address text DEFAULT '',
+  email text DEFAULT '',
+  notes text DEFAULT '',
+  use_individual_discount boolean NOT NULL DEFAULT false,
+  individual_discount_percentage numeric NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.stock_clientes
+  ADD COLUMN IF NOT EXISTS use_individual_discount boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS individual_discount_percentage numeric NOT NULL DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_stock_clientes_user_name ON public.stock_clientes(user_id, name);
 
 ALTER TABLE public.stock_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stock_movimientos ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ventas_mostrador ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock_clientes ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "stock_items_user_policy" ON public.stock_items;
 CREATE POLICY "stock_items_user_policy" ON public.stock_items
@@ -101,4 +127,8 @@ CREATE POLICY "stock_movimientos_user_policy" ON public.stock_movimientos
 
 DROP POLICY IF EXISTS "ventas_mostrador_user_policy" ON public.ventas_mostrador;
 CREATE POLICY "ventas_mostrador_user_policy" ON public.ventas_mostrador
+  FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "stock_clientes_user_policy" ON public.stock_clientes;
+CREATE POLICY "stock_clientes_user_policy" ON public.stock_clientes
   FOR ALL USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id);

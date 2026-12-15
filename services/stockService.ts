@@ -6,6 +6,7 @@ import {
   CounterDocumentType,
   CounterSale,
   CounterSaleItem,
+  DeliveryStatus,
   DVHInput,
   Glass,
   GlassSaleMode,
@@ -14,6 +15,8 @@ import {
   Quote,
   QuoteMaterialRequirement,
   StockCategory,
+  StockClient,
+  StockDeliveryRecord,
   StockItem,
   StockMovement,
   Treatment,
@@ -163,6 +166,12 @@ export const getEffectiveStockMargin = (config: GlobalConfig): number => {
     !Number.isNaN(config.stockSalesMarginPercentage)
     ? config.stockSalesMarginPercentage
     : 35;
+};
+
+export const getEffectiveStockGeneralDiscount = (config: GlobalConfig): number => {
+  const val = Number(config.stockGeneralDiscountPercentage ?? 0);
+  if (!Number.isFinite(val)) return 0;
+  return Math.max(0, Math.min(100, val));
 };
 
 export interface StockCatalogForPricing {
@@ -1614,28 +1623,76 @@ export const extractQuoteMaterialsForStock = (
   return requirements;
 };
 
+export const normalizeClientNameKey = (name?: string): string =>
+  (name || "Consumidor Final").trim().toLowerCase().replace(/\s+/g, " ");
+
+export const getSaleItemDeliveredQty = (
+  item: CounterSaleItem,
+  sale?: Pick<CounterSale, "deliveryStatus">,
+): number => {
+  const qty = Math.max(0, Number(item.quantity || 0));
+  if (typeof item.deliveredQty === "number" && Number.isFinite(item.deliveredQty)) {
+    return Math.max(0, Math.min(qty, Math.round(item.deliveredQty * 10000) / 10000));
+  }
+  if (sale?.deliveryStatus === "pendiente") return 0;
+  return qty;
+};
+
+export const getSaleItemPendingQty = (
+  item: CounterSaleItem,
+  sale?: Pick<CounterSale, "deliveryStatus">,
+): number => {
+  const qty = Math.max(0, Number(item.quantity || 0));
+  const del = getSaleItemDeliveredQty(item, sale);
+  return Math.max(0, Math.round((qty - del) * 10000) / 10000);
+};
+
+export const computeSaleDeliveryStatus = (
+  sale: Pick<CounterSale, "items" | "deliveryStatus">,
+): DeliveryStatus => {
+  const items = sale.items || [];
+  if (items.length === 0) return sale.deliveryStatus || "entregado";
+  const hasExplicitDelivered = items.some((it) => typeof it.deliveredQty === "number");
+  if (!hasExplicitDelivered) {
+    return sale.deliveryStatus || "entregado";
+  }
+  let allDelivered = true;
+  let noneDelivered = true;
+  items.forEach((it) => {
+    const del = getSaleItemDeliveredQty(it, sale);
+    const pend = getSaleItemPendingQty(it, sale);
+    if (pend > 0.0001) allDelivered = false;
+    if (del > 0.0001) noneDelivered = false;
+  });
+  if (allDelivered) return "entregado";
+  if (noneDelivered) return "pendiente";
+  return "parcial";
+};
+
 // --- Persistencia Local + Supabase (con degradación elegante si falta correr stock_schema.sql) ---
 interface LocalStockSnapshot {
   items: StockItem[];
   movements: StockMovement[];
   sales: CounterSale[];
+  clients?: StockClient[];
 }
 
 const getLocalKey = (userId?: string) =>
   `${LOCAL_STOCK_KEY_PREFIX}${userId || "local"}`;
 
-export const readLocalStock = (userId?: string): LocalStockSnapshot => {
+export const readLocalStock = (userId?: string): Required<LocalStockSnapshot> => {
   try {
     const raw = localStorage.getItem(getLocalKey(userId));
-    if (!raw) return { items: [], movements: [], sales: [] };
+    if (!raw) return { items: [], movements: [], sales: [], clients: [] };
     const parsed = JSON.parse(raw);
     return {
       items: Array.isArray(parsed.items) ? parsed.items : [],
       movements: Array.isArray(parsed.movements) ? parsed.movements : [],
       sales: Array.isArray(parsed.sales) ? parsed.sales : [],
+      clients: Array.isArray(parsed.clients) ? parsed.clients : [],
     };
   } catch {
-    return { items: [], movements: [], sales: [] };
+    return { items: [], movements: [], sales: [], clients: [] };
   }
 };
 
@@ -1644,7 +1701,16 @@ export const writeLocalStock = (
   snapshot: LocalStockSnapshot,
 ) => {
   try {
-    localStorage.setItem(getLocalKey(userId), JSON.stringify(snapshot));
+    const existing = snapshot.clients === undefined ? readLocalStock(userId).clients : undefined;
+    localStorage.setItem(
+      getLocalKey(userId),
+      JSON.stringify({
+        items: snapshot.items,
+        movements: snapshot.movements,
+        sales: snapshot.sales,
+        clients: snapshot.clients ?? existing ?? [],
+      }),
+    );
   } catch (e) {
     console.warn("No se pudo guardar snapshot local de stock:", e);
   }
@@ -1791,32 +1857,96 @@ const mapMovementToRow = (
   created_at: m.createdAt || new Date().toISOString(),
 });
 
+const mapRowToStockClient = (r: any): StockClient => ({
+  id: r.id,
+  name: r.name || "",
+  phone: r.phone || "",
+  cuitDni: r.cuit_dni || "",
+  address: r.address || "",
+  email: r.email || "",
+  notes: r.notes || "",
+  useIndividualDiscount:
+    r.use_individual_discount !== undefined && r.use_individual_discount !== null
+      ? Boolean(r.use_individual_discount)
+      : undefined,
+  individualDiscountPercentage:
+    r.individual_discount_percentage !== undefined &&
+    r.individual_discount_percentage !== null
+      ? Number(r.individual_discount_percentage)
+      : undefined,
+  createdAt: r.created_at || new Date().toISOString(),
+  updatedAt: r.updated_at || r.created_at || new Date().toISOString(),
+});
+
+const mapStockClientToRow = (
+  userId: string,
+  c: StockClient,
+  includeDiscountColumns = true,
+) => {
+  const row: Record<string, any> = {
+    id: c.id,
+    user_id: userId,
+    name: c.name,
+    phone: c.phone || "",
+    cuit_dni: c.cuitDni || "",
+    address: c.address || "",
+    email: c.email || "",
+    notes: c.notes || "",
+    created_at: c.createdAt || new Date().toISOString(),
+    updated_at: c.updatedAt || new Date().toISOString(),
+  };
+  if (includeDiscountColumns) {
+    row.use_individual_discount = Boolean(c.useIndividualDiscount);
+    row.individual_discount_percentage = Math.max(
+      0,
+      Math.min(100, Number(c.individualDiscountPercentage || 0)),
+    );
+  }
+  return row;
+};
+
 const mapRowToSale = (r: any): CounterSale => {
   const docType = resolveCounterDocumentType({
     documentType: r.document_type,
     saleNumber: r.sale_number,
   });
+  const items: CounterSaleItem[] = Array.isArray(r.items) ? r.items : [];
+  const rawNotes = String(r.notes || "");
+  const inferredCambio =
+    r.credit_kind === "cambio" || rawNotes.includes("[CAMBIO]");
+  const refMatch = rawNotes.match(/\[Ref:\s*([^\]]+)\]/);
+  const deliveries: StockDeliveryRecord[] = Array.isArray(r.deliveries)
+    ? r.deliveries
+    : [];
+  const deliveryStatus = computeSaleDeliveryStatus({
+    items,
+    deliveryStatus: r.delivery_status,
+  });
   return {
     id: r.id,
     saleNumber: r.sale_number,
     documentType: docType,
+    creditKind: inferredCambio ? "cambio" : "devolucion",
     relatedSaleId: r.related_sale_id || undefined,
-    relatedSaleNumber: r.related_sale_number || undefined,
+    relatedSaleNumber: r.related_sale_number || refMatch?.[1]?.trim() || undefined,
     restockReturnedItems:
       r.restock_returned_items !== undefined &&
       r.restock_returned_items !== null
         ? Boolean(r.restock_returned_items)
         : true,
+    clientId: r.client_id || undefined,
     clientName: r.client_name || "Consumidor Final",
     clientPhone: r.client_phone || "",
-    items: Array.isArray(r.items) ? r.items : [],
+    deliveryStatus,
+    deliveries,
+    items,
     marginPercentage: Number(r.margin_percentage || 35),
     discountPercentage: Number(r.discount_percentage || 0),
     includeTax: Boolean(r.include_tax),
     taxRate: Number(r.tax_rate || 21),
     subtotal: Number(r.subtotal || 0),
     total: Number(r.total || 0),
-    notes: r.notes || "",
+    notes: rawNotes,
     createdAt: r.created_at || new Date().toISOString(),
   };
 };
@@ -1826,6 +1956,18 @@ const mapSaleToRow = (
   sale: CounterSale,
   includeExtendedColumns = true,
 ) => {
+  let notesStr = sale.notes || "";
+  if (!includeExtendedColumns) {
+    if (
+      sale.relatedSaleNumber &&
+      !notesStr.includes(sale.relatedSaleNumber)
+    ) {
+      notesStr = `[Ref: ${sale.relatedSaleNumber}] ${notesStr}`.trim();
+    }
+    if (sale.creditKind === "cambio" && !notesStr.includes("[CAMBIO]")) {
+      notesStr = `[CAMBIO] ${notesStr}`.trim();
+    }
+  }
   const baseRow: Record<string, any> = {
     id: sale.id,
     user_id: userId,
@@ -1839,22 +1981,21 @@ const mapSaleToRow = (
     tax_rate: Number(sale.taxRate || 0),
     subtotal: Number(sale.subtotal || 0),
     total: Number(sale.total || 0),
-    notes:
-      !includeExtendedColumns &&
-      sale.relatedSaleNumber &&
-      !String(sale.notes || "").includes(sale.relatedSaleNumber)
-        ? `[Ref: ${sale.relatedSaleNumber}] ${sale.notes || ""}`.trim()
-        : sale.notes || "",
+    notes: notesStr,
     created_at: sale.createdAt || new Date().toISOString(),
   };
   if (includeExtendedColumns) {
     baseRow.document_type = resolveCounterDocumentType(sale);
+    baseRow.credit_kind = sale.creditKind || "devolucion";
     baseRow.related_sale_id = sale.relatedSaleId || null;
     baseRow.related_sale_number = sale.relatedSaleNumber || null;
     baseRow.restock_returned_items =
       sale.restockReturnedItems !== undefined
         ? Boolean(sale.restockReturnedItems)
         : true;
+    baseRow.client_id = sale.clientId || null;
+    baseRow.delivery_status = computeSaleDeliveryStatus(sale);
+    baseRow.deliveries = Array.isArray(sale.deliveries) ? sale.deliveries : [];
   }
   return baseRow;
 };
@@ -1865,11 +2006,13 @@ export const loadStockSnapshot = async (
   items: StockItem[];
   movements: StockMovement[];
   sales: CounterSale[];
+  clients: StockClient[];
   cloudReady: boolean;
+  clientsTableMissing: boolean;
 }> => {
   const local = readLocalStock(userId);
   if (!isSupabaseConfigured || !userId || userId === "local-user") {
-    return { ...local, cloudReady: false };
+    return { ...local, cloudReady: false, clientsTableMissing: true };
   }
 
   try {
@@ -1893,10 +2036,11 @@ export const loadStockSnapshot = async (
       return { data: rows, error: null };
     };
 
-    const [itemsRes, movRes, salesRes] = await Promise.all([
+    const [itemsRes, movRes, salesRes, clientsRes] = await Promise.all([
       fetchPaged("stock_items", "updated_at", false),
       fetchPaged("stock_movimientos", "created_at", false),
       fetchPaged("ventas_mostrador", "created_at", false),
+      fetchPaged("stock_clientes", "name", true),
     ]);
 
     if (
@@ -1904,7 +2048,7 @@ export const loadStockSnapshot = async (
       isMissingTableError(movRes.error) ||
       isMissingTableError(salesRes.error)
     ) {
-      return { ...local, cloudReady: false };
+      return { ...local, cloudReady: false, clientsTableMissing: true };
     }
 
     if (itemsRes.error || movRes.error || salesRes.error) {
@@ -1912,18 +2056,63 @@ export const loadStockSnapshot = async (
         "Error cargando stock desde Supabase, usando respaldo local:",
         itemsRes.error || movRes.error || salesRes.error,
       );
-      return { ...local, cloudReady: true };
+      return { ...local, cloudReady: true, clientsTableMissing: Boolean(clientsRes.error && isMissingTableError(clientsRes.error)) };
     }
 
+    const localSalesMap = new Map(local.sales.map((s) => [s.id, s]));
+    const localClientsMap = new Map(local.clients.map((c) => [c.id, c]));
     const items = (itemsRes.data || []).map(mapRowToStockItem);
     const movements = (movRes.data || []).map(mapRowToMovement);
-    const sales = (salesRes.data || []).map(mapRowToSale);
+    const sales = (salesRes.data || []).map((r: any) => {
+      const mapped = mapRowToSale(r);
+      const localMatch = localSalesMap.get(mapped.id);
+      if (localMatch) {
+        return {
+          ...mapped,
+          clientId: mapped.clientId || localMatch.clientId,
+          deliveries:
+            mapped.deliveries && mapped.deliveries.length > 0
+              ? mapped.deliveries
+              : localMatch.deliveries || [],
+          creditKind:
+            mapped.creditKind === "cambio" || localMatch.creditKind === "cambio"
+              ? "cambio"
+              : "devolucion",
+          deliveryStatus: computeSaleDeliveryStatus({
+            items: mapped.items,
+            deliveryStatus: mapped.deliveryStatus || localMatch.deliveryStatus,
+          }),
+        } as CounterSale;
+      }
+      return mapped;
+    });
 
-    writeLocalStock(userId, { items, movements, sales });
-    return { items, movements, sales, cloudReady: true };
+    const clientsTableMissing = Boolean(
+      clientsRes.error && isMissingTableError(clientsRes.error),
+    );
+    const clients = clientsTableMissing
+      ? local.clients
+      : (clientsRes.data || []).map((r: any) => {
+          const mapped = mapRowToStockClient(r);
+          const localMatch = localClientsMap.get(mapped.id);
+          return {
+            ...mapped,
+            useIndividualDiscount:
+              mapped.useIndividualDiscount !== undefined
+                ? mapped.useIndividualDiscount
+                : localMatch?.useIndividualDiscount,
+            individualDiscountPercentage:
+              mapped.individualDiscountPercentage !== undefined
+                ? mapped.individualDiscountPercentage
+                : localMatch?.individualDiscountPercentage,
+          };
+        });
+
+    writeLocalStock(userId, { items, movements, sales, clients });
+    return { items, movements, sales, clients, cloudReady: true, clientsTableMissing };
   } catch (e) {
     console.warn("Excepción al cargar stock en nube, usando local:", e);
-    return { ...local, cloudReady: false };
+    return { ...local, cloudReady: false, clientsTableMissing: true };
   }
 };
 
@@ -1936,6 +2125,8 @@ export const syncStockMutationToCloud = async (
     newSale?: CounterSale;
     upsertedSale?: CounterSale;
     deletedSaleId?: string;
+    upsertedClient?: StockClient;
+    deletedClientId?: string;
   },
 ): Promise<{ cloudSynced: boolean; missingTables: boolean }> => {
   if (!isSupabaseConfigured || !userId || userId === "local-user") {
@@ -2036,6 +2227,42 @@ export const syncStockMutationToCloud = async (
         .eq("user_id", userId);
       if (error && isMissingTableError(error)) {
         return { cloudSynced: false, missingTables: true };
+      }
+    }
+
+    if (params.upsertedClient) {
+      const { error } = await supabase
+        .from("stock_clientes")
+        .upsert(mapStockClientToRow(userId, params.upsertedClient, true), {
+          onConflict: "id",
+        });
+      if (error) {
+        if (isMissingColumnError(error)) {
+          const retry = await supabase
+            .from("stock_clientes")
+            .upsert(mapStockClientToRow(userId, params.upsertedClient, false), {
+              onConflict: "id",
+            });
+          if (retry.error && !isMissingTableError(retry.error)) {
+            console.warn(
+              "Error guardando stock_clientes fallback:",
+              retry.error.message,
+            );
+          }
+        } else if (!isMissingTableError(error)) {
+          console.warn("Error guardando stock_clientes en nube:", error.message);
+        }
+      }
+    }
+
+    if (params.deletedClientId) {
+      const { error } = await supabase
+        .from("stock_clientes")
+        .delete()
+        .eq("id", params.deletedClientId)
+        .eq("user_id", userId);
+      if (error && !isMissingTableError(error)) {
+        console.warn("Error eliminando stock_clientes en nube:", error.message);
       }
     }
 

@@ -58,6 +58,7 @@ import {
   StockMovement,
   CounterSale,
   StockCategory,
+  StockClient,
 } from "./types";
 import { MENU_ITEMS } from "./constants";
 import DatabaseCRUD from "./components/DatabaseCRUD";
@@ -212,6 +213,7 @@ const App: React.FC = () => {
     handrailExtraIncrement: 0,
     mamparaExtraIncrement: 0,
     stockSalesMarginPercentage: 35,
+    stockGeneralDiscountPercentage: 0,
   });
   const [aluminum, setAluminum] = useState<AluminumProfile[]>([]);
   const [glasses, setGlasses] = useState<Glass[]>([]);
@@ -234,6 +236,7 @@ const App: React.FC = () => {
   const [stockItems, setStockItems] = useState<StockItem[]>([]);
   const [stockMovements, setStockMovements] = useState<StockMovement[]>([]);
   const [counterSales, setCounterSales] = useState<CounterSale[]>([]);
+  const [stockClients, setStockClients] = useState<StockClient[]>([]);
   const [stockCloudReady, setStockCloudReady] = useState<boolean>(false);
   const isFetchingRef = useRef(false);
   const enableLocalMode = () => {
@@ -411,6 +414,9 @@ const App: React.FC = () => {
     };
   }, [session, isDataLoaded]);
 
+  const configRef = useRef(config);
+  configRef.current = config;
+
   useEffect(() => {
     if (!isDataLoaded || !session?.user?.id) return;
     let cancelled = false;
@@ -420,6 +426,56 @@ const App: React.FC = () => {
       setStockMovements(res.movements);
       setCounterSales(res.sales);
       setStockCloudReady(res.cloudReady);
+
+      const mirrorClients: StockClient[] = Array.isArray(
+        configRef.current.stockClientsMirror,
+      )
+        ? configRef.current.stockClientsMirror
+        : [];
+      const mirrorById = new Map<string, StockClient>(
+        mirrorClients.map((c) => [c.id, c]),
+      );
+
+      let resolvedClients: StockClient[] = [];
+      if (res.clientsTableMissing) {
+        const mergedMap = new Map<string, StockClient>();
+        mirrorClients.forEach((c) => mergedMap.set(c.id, c));
+        (res.clients || []).forEach((c) => {
+          const prev = mergedMap.get(c.id);
+          if (!prev || (c.updatedAt || "") >= (prev.updatedAt || "")) {
+            mergedMap.set(c.id, c);
+          }
+        });
+        resolvedClients = Array.from(mergedMap.values());
+      } else if ((res.clients || []).length === 0 && mirrorClients.length > 0) {
+        resolvedClients = mirrorClients;
+        mirrorClients.forEach((c) => {
+          syncStockMutationToCloud(session.user.id, { upsertedClient: c });
+        });
+      } else {
+        resolvedClients = (res.clients || []).map((c) => {
+          const m = mirrorById.get(c.id);
+          return {
+            ...c,
+            useIndividualDiscount:
+              c.useIndividualDiscount !== undefined
+                ? c.useIndividualDiscount
+                : Boolean(m?.useIndividualDiscount),
+            individualDiscountPercentage:
+              c.individualDiscountPercentage !== undefined
+                ? c.individualDiscountPercentage
+                : Number(m?.individualDiscountPercentage || 0),
+          };
+        });
+      }
+
+      setStockClients(resolvedClients);
+      writeLocalStock(session.user.id, {
+        items: res.items,
+        movements: res.movements,
+        sales: res.sales,
+        clients: resolvedClients,
+      });
     });
     return () => {
       cancelled = true;
@@ -770,9 +826,67 @@ const App: React.FC = () => {
       items: stockItems,
       movements: stockMovements,
       sales: nextSales,
+      clients: stockClients,
     });
     await syncStockMutationToCloud(session?.user?.id, {
       deletedSaleId: docId,
+    });
+  };
+
+  const handleUpdateCounterSale = async (updatedSale: CounterSale) => {
+    const nextSales = counterSales.map((s) =>
+      s.id === updatedSale.id ? updatedSale : s,
+    );
+    setCounterSales(nextSales);
+    writeLocalStock(session?.user?.id, {
+      items: stockItems,
+      movements: stockMovements,
+      sales: nextSales,
+      clients: stockClients,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedSale: updatedSale,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleSaveStockClient = async (client: StockClient) => {
+    const exists = stockClients.some((c) => c.id === client.id);
+    const nextClients = exists
+      ? stockClients.map((c) => (c.id === client.id ? client : c))
+      : [client, ...stockClients];
+    setStockClients(nextClients);
+    setConfig((prev) => ({
+      ...prev,
+      stockClientsMirror: nextClients,
+    }));
+    writeLocalStock(session?.user?.id, {
+      items: stockItems,
+      movements: stockMovements,
+      sales: counterSales,
+      clients: nextClients,
+    });
+    const syncRes = await syncStockMutationToCloud(session?.user?.id, {
+      upsertedClient: client,
+    });
+    if (syncRes.cloudSynced) setStockCloudReady(true);
+  };
+
+  const handleDeleteStockClient = async (clientId: string) => {
+    const nextClients = stockClients.filter((c) => c.id !== clientId);
+    setStockClients(nextClients);
+    setConfig((prev) => ({
+      ...prev,
+      stockClientsMirror: nextClients,
+    }));
+    writeLocalStock(session?.user?.id, {
+      items: stockItems,
+      movements: stockMovements,
+      sales: counterSales,
+      clients: nextClients,
+    });
+    await syncStockMutationToCloud(session?.user?.id, {
+      deletedClientId: clientId,
     });
   };
 
@@ -2063,6 +2177,7 @@ const App: React.FC = () => {
                 stockItems={stockItems}
                 movements={stockMovements}
                 counterSales={counterSales}
+                stockClients={stockClients}
                 cloudReady={stockCloudReady}
                 isSupabaseConfigured={isSupabaseConfigured}
                 aluminum={aluminum}
@@ -2078,6 +2193,9 @@ const App: React.FC = () => {
                 onSaveCounterBudget={handleSaveCounterBudget}
                 onConfirmCreditNote={handleConfirmCreditNote}
                 onDeleteCounterDocument={handleDeleteCounterDocument}
+                onUpdateCounterSale={handleUpdateCounterSale}
+                onSaveStockClient={handleSaveStockClient}
+                onDeleteStockClient={handleDeleteStockClient}
               />
             </div>
           )}
@@ -2166,23 +2284,46 @@ const App: React.FC = () => {
                       />
                     </div>
                     {hasStockModule && (
-                      <div className="space-y-0.5">
-                        <label className="text-[8px] font-black text-emerald-600 uppercase tracking-widest px-1">
-                          Margen Venta Stock %
-                        </label>
-                        <input
-                          type="number"
-                          className="w-full bg-emerald-50 border border-emerald-200 p-1 rounded-lg font-mono text-xs font-bold text-emerald-800"
-                          value={config.stockSalesMarginPercentage ?? 35}
-                          onChange={(e) =>
-                            setConfig({
-                              ...config,
-                              stockSalesMarginPercentage:
-                                parseFloat(e.target.value) || 0,
-                            })
-                          }
-                        />
-                      </div>
+                      <>
+                        <div className="space-y-0.5">
+                          <label className="text-[8px] font-black text-emerald-600 uppercase tracking-widest px-1">
+                            Margen Venta Stock %
+                          </label>
+                          <input
+                            type="number"
+                            className="w-full bg-emerald-50 border border-emerald-200 p-1 rounded-lg font-mono text-xs font-bold text-emerald-800"
+                            value={config.stockSalesMarginPercentage ?? 35}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                stockSalesMarginPercentage:
+                                  parseFloat(e.target.value) || 0,
+                              })
+                            }
+                          />
+                        </div>
+                        <div className="space-y-0.5">
+                          <label className="text-[8px] font-black text-indigo-600 uppercase tracking-widest px-1">
+                            Desc. General Stock %
+                          </label>
+                          <input
+                            type="number"
+                            min="0"
+                            max="100"
+                            className="w-full bg-indigo-50 border border-indigo-200 p-1 rounded-lg font-mono text-xs font-bold text-indigo-800"
+                            value={config.stockGeneralDiscountPercentage ?? 0}
+                            onChange={(e) =>
+                              setConfig({
+                                ...config,
+                                stockGeneralDiscountPercentage: Math.max(
+                                  0,
+                                  Math.min(100, parseFloat(e.target.value) || 0),
+                                ),
+                              })
+                            }
+                          />
+                        </div>
+                      </>
                     )}
                     <div className="space-y-0.5">
                       <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest px-1">

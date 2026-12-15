@@ -2,18 +2,21 @@ import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowDownRight,
+  ArrowLeftRight,
   ArrowUpRight,
   Boxes,
   Check,
-  Copy,
-  Database,
+  CheckCircle2,
+  Clock,
   Download,
   Edit3,
   FileText,
   History,
   Layers,
+  MapPin,
   Package,
   Percent,
+  Phone,
   Plus,
   Receipt,
   RotateCcw,
@@ -21,6 +24,9 @@ import {
   Search,
   ShoppingCart,
   Trash2,
+  Truck,
+  UserPlus,
+  Users,
   Wind,
   X,
 } from "lucide-react";
@@ -30,11 +36,14 @@ import {
   AluminumSaleMode,
   CounterSale,
   CounterSaleItem,
+  DeliveryStatus,
   Glass,
   GlassSaleMode,
   GlobalConfig,
   ProductRecipe,
   StockCategory,
+  StockClient,
+  StockDeliveryRecord,
   StockItem,
   StockMovement,
   Treatment,
@@ -46,12 +55,17 @@ import {
   computeAccessoryCounterSaleLine,
   computeAluminumCounterSaleLine,
   computeGlassCounterSaleLine,
+  computeSaleDeliveryStatus,
   findMatchingStockItem,
+  getEffectiveStockGeneralDiscount,
   getEffectiveStockMargin,
   getKnownLines,
+  getSaleItemDeliveredQty,
+  getSaleItemPendingQty,
   getStockItemDbPricing,
   inferProfileLinesMap,
   normalizeBarLengthMeters,
+  normalizeClientNameKey,
   normalizeStockLine,
   refreshCounterSaleCartPrices,
   resolveCounterDocumentType,
@@ -62,6 +76,7 @@ interface Props {
   stockItems: StockItem[];
   movements: StockMovement[];
   counterSales: CounterSale[];
+  stockClients: StockClient[];
   cloudReady: boolean;
   isSupabaseConfigured: boolean;
   aluminum: AluminumProfile[];
@@ -98,18 +113,10 @@ interface Props {
   onSaveCounterBudget: (budget: CounterSale) => Promise<void>;
   onConfirmCreditNote: (creditNote: CounterSale) => Promise<void>;
   onDeleteCounterDocument: (docId: string) => Promise<void>;
+  onUpdateCounterSale: (updatedSale: CounterSale) => Promise<void>;
+  onSaveStockClient: (client: StockClient) => Promise<void>;
+  onDeleteStockClient: (clientId: string) => Promise<void>;
 }
-
-const SQL_SNIPPET = `-- Ejecutar en SQL Editor de Supabase (archivo /stock_schema.sql)
-CREATE TABLE IF NOT EXISTS public.stock_items (
-  id text PRIMARY KEY, user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
-  category text NOT NULL, item_id text NOT NULL, code text NOT NULL DEFAULT '',
-  detail text NOT NULL DEFAULT '', line text DEFAULT '', color_id text DEFAULT '',
-  color_name text DEFAULT '', quantity numeric NOT NULL DEFAULT 0,
-  unit text NOT NULL DEFAULT 'barras', min_stock numeric NOT NULL DEFAULT 0,
-  bar_length numeric, weight_per_meter numeric, glass_width numeric, glass_height numeric,
-  updated_at timestamptz NOT NULL DEFAULT now(), created_at timestamptz NOT NULL DEFAULT now()
-);`;
 
 const ITEMS_PER_PAGE = 50;
 
@@ -117,8 +124,7 @@ const StockSalesModule: React.FC<Props> = ({
   stockItems,
   movements,
   counterSales,
-  cloudReady,
-  isSupabaseConfigured,
+  stockClients,
   aluminum,
   glasses,
   accessories,
@@ -132,13 +138,14 @@ const StockSalesModule: React.FC<Props> = ({
   onSaveCounterBudget,
   onConfirmCreditNote,
   onDeleteCounterDocument,
+  onUpdateCounterSale,
+  onSaveStockClient,
+  onDeleteStockClient,
 }) => {
-  const [subTab, setSubTab] = useState<"inventory" | "pos" | "history">("pos");
+  const [subTab, setSubTab] = useState<"inventory" | "pos" | "clients" | "history">("pos");
   const [historySubTab, setHistorySubTab] = useState<
     "sales" | "budgets" | "credit_notes" | "movements"
   >("sales");
-  const [showSqlModal, setShowSqlModal] = useState(false);
-  const [copiedSql, setCopiedSql] = useState(false);
 
   // --- Inventario filtros ---
   const [catFilter, setCatFilter] = useState<"all" | StockCategory>("all");
@@ -182,8 +189,11 @@ const StockSalesModule: React.FC<Props> = ({
   const [posAllowManualPrice, setPosAllowManualPrice] = useState<boolean>(false);
   const [posManualPrice, setPosManualPrice] = useState<string>("");
   const [cart, setCart] = useState<CounterSaleItem[]>([]);
+  const [saleClientId, setSaleClientId] = useState<string>("");
   const [saleClientName, setSaleClientName] = useState("Consumidor Final");
   const [saleClientPhone, setSaleClientPhone] = useState("");
+  const [posDeliveryMode, setPosDeliveryMode] = useState<DeliveryStatus>("entregado");
+  const [posPartialDelivered, setPosPartialDelivered] = useState<Record<string, string>>({});
   const [saleDiscountPct, setSaleDiscountPct] = useState<string>("0");
   const [saleIncludeTax, setSaleIncludeTax] = useState<boolean>(false);
   const [saleNotes, setSaleNotes] = useState("");
@@ -192,8 +202,36 @@ const StockSalesModule: React.FC<Props> = ({
   const [editingBudgetId, setEditingBudgetId] = useState<string | null>(null);
   const [editingBudgetNumber, setEditingBudgetNumber] = useState<string | null>(null);
 
-  // --- Modal Nota de Crédito por Devolución ---
+  // --- Cuentas de Clientes ---
+  const [clientSearch, setClientSearch] = useState("");
+  const [clientFilter, setClientFilter] = useState<"all" | "pending_delivery" | "with_budgets">("all");
+  const [selectedClientKey, setSelectedClientKey] = useState<string>("");
+  const [clientDetailTab, setClientDetailTab] = useState<"sales_deliveries" | "credit_notes" | "budgets" | "timeline">("sales_deliveries");
+  const [clientModalOpen, setClientModalOpen] = useState(false);
+  const [clientModalAssignToPos, setClientModalAssignToPos] = useState(false);
+  const [editingClientRecord, setEditingClientRecord] = useState<StockClient | null>(null);
+  const [clientFormName, setClientFormName] = useState("");
+  const [clientFormPhone, setClientFormPhone] = useState("");
+  const [clientFormCuit, setClientFormCuit] = useState("");
+  const [clientFormAddress, setClientFormAddress] = useState("");
+  const [clientFormEmail, setClientFormEmail] = useState("");
+  const [clientFormNotes, setClientFormNotes] = useState("");
+  const [clientFormUseIndivDiscount, setClientFormUseIndivDiscount] = useState(false);
+  const [clientFormIndivDiscountPct, setClientFormIndivDiscountPct] = useState("0");
+  const [accountDiscountDraft, setAccountDiscountDraft] = useState("0");
+  const [accountDiscountSavedFlash, setAccountDiscountSavedFlash] = useState(false);
+  const [isSavingClient, setIsSavingClient] = useState(false);
+
+  // --- Modal de Entregas ---
+  const [deliveryModalSaleId, setDeliveryModalSaleId] = useState<string | null>(null);
+  const [deliveryInputQtys, setDeliveryInputQtys] = useState<Record<string, string>>({});
+  const [deliveryNote, setDeliveryNote] = useState("Retiro en mostrador");
+  const [isSavingDelivery, setIsSavingDelivery] = useState(false);
+
+  // --- Modal Nota de Crédito por Devolución / Cambio ---
   const [ncModalOpen, setNcModalOpen] = useState(false);
+  const [ncCreditKind, setNcCreditKind] = useState<"devolucion" | "cambio">("devolucion");
+  const [ncProceedToPosAfter, setNcProceedToPosAfter] = useState(false);
   const [ncSourceType, setNcSourceType] = useState<"from_sale" | "direct">("from_sale");
   const [ncSourceSaleId, setNcSourceSaleId] = useState<string>("");
   const [ncReturnQtys, setNcReturnQtys] = useState<Record<string, string>>({});
@@ -206,6 +244,7 @@ const StockSalesModule: React.FC<Props> = ({
   const [ncDirectColorId, setNcDirectColorId] = useState(treatments[0]?.id || "default");
   const [ncDirectAluMode, setNcDirectAluMode] = useState<AluminumSaleMode>("barra");
   const [ncDirectQty, setNcDirectQty] = useState("1");
+  const [ncClientId, setNcClientId] = useState<string>("");
   const [ncClientName, setNcClientName] = useState("Consumidor Final");
   const [ncClientPhone, setNcClientPhone] = useState("");
   const [ncRestock, setNcRestock] = useState(true);
@@ -214,11 +253,39 @@ const StockSalesModule: React.FC<Props> = ({
   const [isSubmittingNc, setIsSubmittingNc] = useState(false);
 
   const stockMargin = getEffectiveStockMargin(config);
+  const stockGeneralDiscount = getEffectiveStockGeneralDiscount(config);
   const profileLinesMap = useMemo(() => inferProfileLinesMap(recipes), [recipes]);
   const knownLines = useMemo(
     () => getKnownLines(recipes, stockItems),
     [recipes, stockItems],
   );
+
+  const activePosClient = useMemo(
+    () =>
+      saleClientId
+        ? stockClients.find((c) => c.id === saleClientId)
+        : undefined,
+    [saleClientId, stockClients],
+  );
+  const isPosIndividualDiscountActive = Boolean(
+    activePosClient?.useIndividualDiscount,
+  );
+
+  // Mantener el descuento del POS sincronizado con la cuenta o el descuento general
+  useEffect(() => {
+    if (isPosIndividualDiscountActive && activePosClient) {
+      setSaleDiscountPct(
+        String(Number(activePosClient.individualDiscountPercentage ?? 0)),
+      );
+    } else if (!editingBudgetId) {
+      setSaleDiscountPct(String(stockGeneralDiscount));
+    }
+  }, [
+    isPosIndividualDiscountActive,
+    activePosClient,
+    stockGeneralDiscount,
+    editingBudgetId,
+  ]);
 
   // Mantener los precios del carrito sincronizados con la Base de Datos y el Índice de Stock
   useEffect(() => {
@@ -260,6 +327,166 @@ const StockSalesModule: React.FC<Props> = ({
         (s) => resolveCounterDocumentType(s) === "nota_credito",
       ),
     [counterSales],
+  );
+
+  // --- Agregación de Cuentas de Clientes ---
+  interface ClientAccountSummary {
+    key: string;
+    client?: StockClient;
+    name: string;
+    phone: string;
+    isConsumidorFinal: boolean;
+    sales: CounterSale[];
+    budgets: CounterSale[];
+    creditNotes: CounterSale[];
+    grossSold: number;
+    totalCredited: number;
+    netTotal: number;
+    pendingDeliverySalesCount: number;
+    pendingItemsCount: number;
+    lastActivityAt: string;
+  }
+
+  const clientAccounts = useMemo<ClientAccountSummary[]>(() => {
+    const byKey = new Map<string, ClientAccountSummary>();
+    const clientById = new Map<string, StockClient>();
+    const clientByNameKey = new Map<string, StockClient>();
+
+    stockClients.forEach((c) => {
+      clientById.set(c.id, c);
+      clientByNameKey.set(normalizeClientNameKey(c.name), c);
+      const key = `id::${c.id}`;
+      byKey.set(key, {
+        key,
+        client: c,
+        name: c.name,
+        phone: c.phone || "",
+        isConsumidorFinal: false,
+        sales: [],
+        budgets: [],
+        creditNotes: [],
+        grossSold: 0,
+        totalCredited: 0,
+        netTotal: 0,
+        pendingDeliverySalesCount: 0,
+        pendingItemsCount: 0,
+        lastActivityAt: c.updatedAt || c.createdAt,
+      });
+    });
+
+    counterSales.forEach((doc) => {
+      const matchedClient =
+        (doc.clientId && clientById.get(doc.clientId)) ||
+        clientByNameKey.get(normalizeClientNameKey(doc.clientName));
+      const normName = normalizeClientNameKey(doc.clientName);
+      const isCF = !matchedClient && normName === "consumidor final";
+      const key = matchedClient ? `id::${matchedClient.id}` : `name::${normName}`;
+
+      let acc = byKey.get(key);
+      if (!acc) {
+        acc = {
+          key,
+          client: matchedClient,
+          name: matchedClient?.name || doc.clientName || "Consumidor Final",
+          phone: matchedClient?.phone || doc.clientPhone || "",
+          isConsumidorFinal: isCF,
+          sales: [],
+          budgets: [],
+          creditNotes: [],
+          grossSold: 0,
+          totalCredited: 0,
+          netTotal: 0,
+          pendingDeliverySalesCount: 0,
+          pendingItemsCount: 0,
+          lastActivityAt: doc.createdAt,
+        };
+        byKey.set(key, acc);
+      }
+
+      if (!acc.phone && doc.clientPhone) acc.phone = doc.clientPhone;
+      if (doc.createdAt > acc.lastActivityAt) acc.lastActivityAt = doc.createdAt;
+
+      const docType = resolveCounterDocumentType(doc);
+      if (docType === "venta") {
+        acc.sales.push(doc);
+        acc.grossSold += doc.total || 0;
+        const delStatus = computeSaleDeliveryStatus(doc);
+        if (delStatus !== "entregado") {
+          acc.pendingDeliverySalesCount += 1;
+          doc.items.forEach((it) => {
+            if (getSaleItemPendingQty(it, doc) > 0.0001) {
+              acc.pendingItemsCount += 1;
+            }
+          });
+        }
+      } else if (docType === "presupuesto") {
+        acc.budgets.push(doc);
+      } else if (docType === "nota_credito") {
+        acc.creditNotes.push(doc);
+        acc.totalCredited += doc.total || 0;
+      }
+    });
+
+    const list = Array.from(byKey.values()).map((acc) => ({
+      ...acc,
+      netTotal: Math.max(0, Math.round((acc.grossSold - acc.totalCredited) * 100) / 100),
+    }));
+
+    return list.sort((a, b) => {
+      if (a.isConsumidorFinal !== b.isConsumidorFinal) {
+        return a.isConsumidorFinal ? 1 : -1;
+      }
+      if (b.pendingDeliverySalesCount !== a.pendingDeliverySalesCount) {
+        return b.pendingDeliverySalesCount - a.pendingDeliverySalesCount;
+      }
+      return (b.lastActivityAt || "").localeCompare(a.lastActivityAt || "");
+    });
+  }, [stockClients, counterSales]);
+
+  const filteredClientAccounts = useMemo(() => {
+    const q = clientSearch.trim().toLowerCase();
+    return clientAccounts.filter((acc) => {
+      if (clientFilter === "pending_delivery" && acc.pendingDeliverySalesCount === 0) {
+        return false;
+      }
+      if (clientFilter === "with_budgets" && acc.budgets.length === 0) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        acc.name.toLowerCase().includes(q) ||
+        acc.phone.toLowerCase().includes(q) ||
+        (acc.client?.cuitDni || "").toLowerCase().includes(q) ||
+        (acc.client?.address || "").toLowerCase().includes(q)
+      );
+    });
+  }, [clientAccounts, clientSearch, clientFilter]);
+
+  const activeClientAccount = useMemo(() => {
+    if (selectedClientKey) {
+      const exact = clientAccounts.find((a) => a.key === selectedClientKey);
+      if (exact) return exact;
+    }
+    return filteredClientAccounts[0] || clientAccounts[0] || null;
+  }, [selectedClientKey, clientAccounts, filteredClientAccounts]);
+
+  useEffect(() => {
+    setAccountDiscountDraft(
+      String(
+        Number(activeClientAccount?.client?.individualDiscountPercentage ?? 0),
+      ),
+    );
+    setAccountDiscountSavedFlash(false);
+  }, [
+    activeClientAccount?.key,
+    activeClientAccount?.client?.individualDiscountPercentage,
+  ]);
+
+  const totalPendingDeliverySales = useMemo(
+    () =>
+      confirmedSales.filter((s) => computeSaleDeliveryStatus(s) !== "entregado")
+        .length,
+    [confirmedSales],
   );
 
   // --- KPIs ---
@@ -873,6 +1100,10 @@ const StockSalesModule: React.FC<Props> = ({
   const handleAddToCart = () => {
     if (!posPreviewLine) return;
     setCart((prev) => [...prev, posPreviewLine]);
+    setPosPartialDelivered((prev) => ({
+      ...prev,
+      [posPreviewLine.id]: String(posPreviewLine.quantity),
+    }));
     setPosAllowManualPrice(false);
     setPosManualPrice("");
     setPosQty("1");
@@ -890,13 +1121,265 @@ const StockSalesModule: React.FC<Props> = ({
 
   const resetPosForm = () => {
     setCart([]);
+    setSaleClientId("");
     setSaleClientName("Consumidor Final");
     setSaleClientPhone("");
-    setSaleDiscountPct("0");
+    setPosDeliveryMode("entregado");
+    setPosPartialDelivered({});
+    setSaleDiscountPct(String(stockGeneralDiscount));
     setSaleIncludeTax(false);
     setSaleNotes("");
     setEditingBudgetId(null);
     setEditingBudgetNumber(null);
+  };
+
+  const handleSelectPosClient = (selectedId: string) => {
+    if (selectedId === "__NEW__") {
+      openClientModal(null, true);
+      return;
+    }
+    if (!selectedId) {
+      setSaleClientId("");
+      setSaleClientName("Consumidor Final");
+      setSaleClientPhone("");
+      setSaleDiscountPct(String(stockGeneralDiscount));
+      return;
+    }
+    const found = stockClients.find((c) => c.id === selectedId);
+    if (found) {
+      setSaleClientId(found.id);
+      setSaleClientName(found.name);
+      setSaleClientPhone(found.phone || "");
+      setSaleDiscountPct(
+        found.useIndividualDiscount
+          ? String(Number(found.individualDiscountPercentage ?? 0))
+          : String(stockGeneralDiscount),
+      );
+    }
+  };
+
+  const openClientModal = (
+    client?: StockClient | null,
+    assignToPos = false,
+    prefill?: { name?: string; phone?: string },
+  ) => {
+    setClientModalAssignToPos(assignToPos);
+    setEditingClientRecord(client || null);
+    setClientFormName(client?.name || prefill?.name || "");
+    setClientFormPhone(client?.phone || prefill?.phone || "");
+    setClientFormCuit(client?.cuitDni || "");
+    setClientFormAddress(client?.address || "");
+    setClientFormEmail(client?.email || "");
+    setClientFormNotes(client?.notes || "");
+    setClientFormUseIndivDiscount(Boolean(client?.useIndividualDiscount));
+    setClientFormIndivDiscountPct(
+      String(Number(client?.individualDiscountPercentage ?? 0)),
+    );
+    setClientModalOpen(true);
+  };
+
+  const handleSaveClientSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = clientFormName.trim();
+    if (!cleanName || isSavingClient) return;
+    setIsSavingClient(true);
+    try {
+      const now = new Date().toISOString();
+      const parsedIndivDisc = Math.max(
+        0,
+        Math.min(100, Number(clientFormIndivDiscountPct) || 0),
+      );
+      const clientObj: StockClient = {
+        id:
+          editingClientRecord?.id ||
+          `cli_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: cleanName,
+        phone: clientFormPhone.trim(),
+        cuitDni: clientFormCuit.trim(),
+        address: clientFormAddress.trim(),
+        email: clientFormEmail.trim(),
+        notes: clientFormNotes.trim(),
+        useIndividualDiscount: clientFormUseIndivDiscount,
+        individualDiscountPercentage: parsedIndivDisc,
+        createdAt: editingClientRecord?.createdAt || now,
+        updatedAt: now,
+      };
+      await onSaveStockClient(clientObj);
+      if (clientModalAssignToPos) {
+        setSaleClientId(clientObj.id);
+        setSaleClientName(clientObj.name);
+        setSaleClientPhone(clientObj.phone || "");
+        setSaleDiscountPct(
+          clientObj.useIndividualDiscount
+            ? String(parsedIndivDisc)
+            : String(stockGeneralDiscount),
+        );
+      } else {
+        setSelectedClientKey(`id::${clientObj.id}`);
+      }
+      setClientModalOpen(false);
+    } finally {
+      setIsSavingClient(false);
+    }
+  };
+
+  const handleUpdateAccountIndividualDiscount = async (
+    acc: ClientAccountSummary,
+    enabled: boolean,
+    rawPct?: string,
+  ) => {
+    if (acc.isConsumidorFinal || isSavingClient) return;
+    setIsSavingClient(true);
+    try {
+      const now = new Date().toISOString();
+      const parsedPct = Math.max(
+        0,
+        Math.min(
+          100,
+          Number(
+            rawPct !== undefined
+              ? rawPct
+              : accountDiscountDraft ?? acc.client?.individualDiscountPercentage ?? 0,
+          ) || 0,
+        ),
+      );
+      const clientObj: StockClient = acc.client
+        ? {
+            ...acc.client,
+            useIndividualDiscount: enabled,
+            individualDiscountPercentage: parsedPct,
+            updatedAt: now,
+          }
+        : {
+            id: `cli_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            name: acc.name,
+            phone: acc.phone || "",
+            useIndividualDiscount: enabled,
+            individualDiscountPercentage: parsedPct,
+            createdAt: now,
+            updatedAt: now,
+          };
+      await onSaveStockClient(clientObj);
+      setSelectedClientKey(`id::${clientObj.id}`);
+      setAccountDiscountDraft(String(parsedPct));
+      setAccountDiscountSavedFlash(true);
+      setTimeout(() => setAccountDiscountSavedFlash(false), 1800);
+    } finally {
+      setIsSavingClient(false);
+    }
+  };
+
+  const handleJumpToClientAccount = (clientId?: string, clientName?: string) => {
+    if (clientId) {
+      const byId = clientAccounts.find((a) => a.key === `id::${clientId}`);
+      if (byId) {
+        setSelectedClientKey(byId.key);
+        setSubTab("clients");
+        return;
+      }
+    }
+    const norm = normalizeClientNameKey(clientName);
+    const matched = clientAccounts.find(
+      (a) => normalizeClientNameKey(a.name) === norm,
+    );
+    if (matched) {
+      setSelectedClientKey(matched.key);
+    }
+    setSubTab("clients");
+  };
+
+  const handleStartSaleForClient = (
+    client?: StockClient,
+    fallbackName?: string,
+    fallbackPhone?: string,
+  ) => {
+    setSaleClientId(client?.id || "");
+    setSaleClientName(client?.name || fallbackName || "Consumidor Final");
+    setSaleClientPhone(client?.phone || fallbackPhone || "");
+    setSaleDiscountPct(
+      client?.useIndividualDiscount
+        ? String(Number(client.individualDiscountPercentage ?? 0))
+        : String(stockGeneralDiscount),
+    );
+    setSubTab("pos");
+  };
+
+  const deliveryModalSale = useMemo(
+    () =>
+      deliveryModalSaleId
+        ? counterSales.find((s) => s.id === deliveryModalSaleId) || null
+        : null,
+    [deliveryModalSaleId, counterSales],
+  );
+
+  const openDeliveryModal = (sale: CounterSale) => {
+    setDeliveryModalSaleId(sale.id);
+    const init: Record<string, string> = {};
+    sale.items.forEach((it) => {
+      const pend = getSaleItemPendingQty(it, sale);
+      init[it.id] = pend > 0 ? String(pend) : "0";
+    });
+    setDeliveryInputQtys(init);
+    setDeliveryNote("Retiro en mostrador");
+  };
+
+  const handleConfirmDeliverySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deliveryModalSale || isSavingDelivery) return;
+    setIsSavingDelivery(true);
+    try {
+      const now = new Date().toISOString();
+      const deliveredEntries: StockDeliveryRecord["items"] = [];
+      const updatedItems: CounterSaleItem[] = deliveryModalSale.items.map((it) => {
+        const currentDel = getSaleItemDeliveredQty(it, deliveryModalSale);
+        const pending = getSaleItemPendingQty(it, deliveryModalSale);
+        const addRaw = Math.max(0, Number(deliveryInputQtys[it.id] || 0));
+        const addQty = Math.min(pending, Math.round(addRaw * 10000) / 10000);
+        if (addQty > 0) {
+          deliveredEntries.push({
+            saleItemId: it.id,
+            code: it.code,
+            detail: it.detail,
+            quantity: addQty,
+            unit: it.saleMode === "unidad" ? it.stockUnit || "un" : it.saleMode,
+          });
+        }
+        return {
+          ...it,
+          deliveredQty: Math.round((currentDel + addQty) * 10000) / 10000,
+        };
+      });
+
+      if (deliveredEntries.length === 0) {
+        setIsSavingDelivery(false);
+        return;
+      }
+
+      const nextRecord: StockDeliveryRecord = {
+        id: `del_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: now,
+        note: deliveryNote.trim() || "Entrega registrada",
+        items: deliveredEntries,
+      };
+      const nextDeliveries = [
+        nextRecord,
+        ...(deliveryModalSale.deliveries || []),
+      ];
+      const nextStatus = computeSaleDeliveryStatus({
+        items: updatedItems,
+        deliveryStatus: deliveryModalSale.deliveryStatus,
+      });
+
+      await onUpdateCounterSale({
+        ...deliveryModalSale,
+        items: updatedItems,
+        deliveryStatus: nextStatus,
+        deliveries: nextDeliveries,
+      });
+      setDeliveryModalSaleId(null);
+    } finally {
+      setIsSavingDelivery(false);
+    }
   };
 
   const handleFinalizeSale = async () => {
@@ -910,13 +1393,67 @@ const StockSalesModule: React.FC<Props> = ({
         confirmedSales.length + 1,
       ).padStart(3, "0")}`;
 
+      const itemsWithDelivery: CounterSaleItem[] = cart.map((it) => {
+        let delQty = it.quantity;
+        if (posDeliveryMode === "pendiente") {
+          delQty = 0;
+        } else if (posDeliveryMode === "parcial") {
+          const raw = Number(posPartialDelivered[it.id] ?? it.quantity);
+          delQty = Math.max(0, Math.min(it.quantity, Number.isFinite(raw) ? raw : 0));
+        }
+        return {
+          ...it,
+          deliveredQty: Math.round(delQty * 10000) / 10000,
+        };
+      });
+
+      const computedDeliveryStatus = computeSaleDeliveryStatus({
+        items: itemsWithDelivery,
+        deliveryStatus: posDeliveryMode,
+      });
+      const initialDeliveredEntries: StockDeliveryRecord["items"] = itemsWithDelivery
+        .filter((it) => (it.deliveredQty || 0) > 0)
+        .map((it) => ({
+          saleItemId: it.id,
+          code: it.code,
+          detail: it.detail,
+          quantity: it.deliveredQty || 0,
+          unit: it.saleMode === "unidad" ? it.stockUnit || "un" : it.saleMode,
+        }));
+
+      const initialDeliveries: StockDeliveryRecord[] =
+        initialDeliveredEntries.length > 0
+          ? [
+              {
+                id: `del_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                date: now.toISOString(),
+                note:
+                  computedDeliveryStatus === "entregado"
+                    ? "Entrega completa al confirmar venta"
+                    : "Entrega parcial inicial en mostrador",
+                items: initialDeliveredEntries,
+              },
+            ]
+          : [];
+
+      const matchedClientByName = !saleClientId
+        ? stockClients.find(
+            (c) =>
+              normalizeClientNameKey(c.name) ===
+              normalizeClientNameKey(saleClientName),
+          )
+        : undefined;
+
       const sale: CounterSale = {
         id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber,
         documentType: "venta",
+        clientId: saleClientId || matchedClientByName?.id || undefined,
         clientName: saleClientName.trim() || "Consumidor Final",
         clientPhone: saleClientPhone.trim(),
-        items: cart,
+        deliveryStatus: computedDeliveryStatus,
+        deliveries: initialDeliveries,
+        items: itemsWithDelivery,
         marginPercentage: stockMargin,
         discountPercentage: cartTotals.discPct,
         includeTax: saleIncludeTax,
@@ -950,12 +1487,21 @@ const StockSalesModule: React.FC<Props> = ({
           savedBudgets.length + 1,
         ).padStart(3, "0")}`;
 
+      const matchedClientByName = !saleClientId
+        ? stockClients.find(
+            (c) =>
+              normalizeClientNameKey(c.name) ===
+              normalizeClientNameKey(saleClientName),
+          )
+        : undefined;
+
       const budget: CounterSale = {
         id:
           editingBudgetId ||
           `pres_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber: budgetNumber,
         documentType: "presupuesto",
+        clientId: saleClientId || matchedClientByName?.id || undefined,
         clientName: saleClientName.trim() || "Consumidor Final",
         clientPhone: saleClientPhone.trim(),
         items: cart,
@@ -989,9 +1535,19 @@ const StockSalesModule: React.FC<Props> = ({
       treatments,
       config,
     });
+    const matchedClient =
+      (budget.clientId && stockClients.find((c) => c.id === budget.clientId)) ||
+      stockClients.find(
+        (c) =>
+          normalizeClientNameKey(c.name) ===
+          normalizeClientNameKey(budget.clientName),
+      );
     setCart(refreshedItems);
+    setSaleClientId(matchedClient?.id || budget.clientId || "");
     setSaleClientName(budget.clientName || "Consumidor Final");
-    setSaleClientPhone(budget.clientPhone || "");
+    setSaleClientPhone(budget.clientPhone || matchedClient?.phone || "");
+    setPosDeliveryMode("entregado");
+    setPosPartialDelivered({});
     setSaleDiscountPct(String(budget.discountPercentage || 0));
     setSaleIncludeTax(Boolean(budget.includeTax));
     setSaleNotes(budget.notes || "");
@@ -1011,11 +1567,31 @@ const StockSalesModule: React.FC<Props> = ({
         confirmedSales.length + 1,
       ).padStart(3, "0")}`;
 
+      const itemsDelivered: CounterSaleItem[] = budget.items.map((it) => ({
+        ...it,
+        deliveredQty: it.quantity,
+      }));
       const sale: CounterSale = {
         ...budget,
         id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber,
         documentType: "venta",
+        deliveryStatus: "entregado",
+        deliveries: [
+          {
+            id: `del_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            date: now.toISOString(),
+            note: `Entrega al confirmar presupuesto ${budget.saleNumber}`,
+            items: itemsDelivered.map((it) => ({
+              saleItemId: it.id,
+              code: it.code,
+              detail: it.detail,
+              quantity: it.quantity,
+              unit: it.saleMode === "unidad" ? it.stockUnit || "un" : it.saleMode,
+            })),
+          },
+        ],
+        items: itemsDelivered,
         createdAt: now.toISOString(),
       };
       await onConfirmCounterSale(sale, budget.id);
@@ -1027,7 +1603,19 @@ const StockSalesModule: React.FC<Props> = ({
     }
   };
 
-  const openCreditNoteModal = (sourceSale?: CounterSale) => {
+  const openCreditNoteModal = (
+    sourceSale?: CounterSale,
+    clientPreset?: {
+      clientId?: string;
+      clientName: string;
+      clientPhone?: string;
+      defaultKind?: "devolucion" | "cambio";
+    },
+  ) => {
+    const kind = clientPreset?.defaultKind || "devolucion";
+    setNcCreditKind(kind);
+    setNcProceedToPosAfter(false);
+
     if (sourceSale) {
       setNcSourceType("from_sale");
       setNcSourceSaleId(sourceSale.id);
@@ -1036,8 +1624,33 @@ const StockSalesModule: React.FC<Props> = ({
         qtyInit[it.id] = "0";
       });
       setNcReturnQtys(qtyInit);
+      setNcClientId(sourceSale.clientId || "");
       setNcClientName(sourceSale.clientName || "Consumidor Final");
       setNcClientPhone(sourceSale.clientPhone || "");
+    } else if (clientPreset) {
+      const clientSales = confirmedSales.filter(
+        (s) =>
+          (clientPreset.clientId && s.clientId === clientPreset.clientId) ||
+          normalizeClientNameKey(s.clientName) ===
+            normalizeClientNameKey(clientPreset.clientName),
+      );
+      if (clientSales.length > 0) {
+        const first = clientSales[0];
+        setNcSourceType("from_sale");
+        setNcSourceSaleId(first.id);
+        const qtyInit: Record<string, string> = {};
+        first.items.forEach((it) => {
+          qtyInit[it.id] = "0";
+        });
+        setNcReturnQtys(qtyInit);
+      } else {
+        setNcSourceType("direct");
+        setNcSourceSaleId("");
+        setNcReturnQtys({});
+      }
+      setNcClientId(clientPreset.clientId || "");
+      setNcClientName(clientPreset.clientName || "Consumidor Final");
+      setNcClientPhone(clientPreset.clientPhone || "");
     } else if (confirmedSales.length > 0) {
       const first = confirmedSales[0];
       setNcSourceType("from_sale");
@@ -1047,12 +1660,14 @@ const StockSalesModule: React.FC<Props> = ({
         qtyInit[it.id] = "0";
       });
       setNcReturnQtys(qtyInit);
+      setNcClientId(first.clientId || "");
       setNcClientName(first.clientName || "Consumidor Final");
       setNcClientPhone(first.clientPhone || "");
     } else {
       setNcSourceType("direct");
       setNcSourceSaleId("");
       setNcReturnQtys({});
+      setNcClientId("");
       setNcClientName("Consumidor Final");
       setNcClientPhone("");
     }
@@ -1066,7 +1681,11 @@ const StockSalesModule: React.FC<Props> = ({
     );
     setNcDirectQty("1");
     setNcRestock(true);
-    setNcNotes("Devolución de material sin uso");
+    setNcNotes(
+      kind === "cambio"
+        ? "Cambio de material"
+        : "Devolución de material sin uso",
+    );
     setNcModalOpen(true);
   };
 
@@ -1199,6 +1818,12 @@ const StockSalesModule: React.FC<Props> = ({
       });
     } else if (ncSourceType === "direct") {
       items = ncDirectItems;
+      const ncClient = ncClientId
+        ? stockClients.find((c) => c.id === ncClientId)
+        : undefined;
+      discPct = ncClient?.useIndividualDiscount
+        ? Math.max(0, Math.min(100, Number(ncClient.individualDiscountPercentage ?? 0)))
+        : stockGeneralDiscount;
     }
 
     const subtotal =
@@ -1212,6 +1837,9 @@ const StockSalesModule: React.FC<Props> = ({
     selectedNcSourceSale,
     ncReturnQtys,
     ncDirectItems,
+    ncClientId,
+    stockClients,
+    stockGeneralDiscount,
     config.taxRate,
   ]);
 
@@ -1227,10 +1855,19 @@ const StockSalesModule: React.FC<Props> = ({
         creditNotes.length + 1,
       ).padStart(3, "0")}`;
 
+      const resolvedClient =
+        (ncClientId && stockClients.find((c) => c.id === ncClientId)) ||
+        stockClients.find(
+          (c) =>
+            normalizeClientNameKey(c.name) ===
+            normalizeClientNameKey(ncClientName),
+        );
+
       const creditNote: CounterSale = {
         id: `nc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber: ncNumber,
         documentType: "nota_credito",
+        creditKind: ncCreditKind,
         relatedSaleId:
           ncSourceType === "from_sale" ? selectedNcSourceSale?.id : undefined,
         relatedSaleNumber:
@@ -1238,8 +1875,9 @@ const StockSalesModule: React.FC<Props> = ({
             ? selectedNcSourceSale?.saleNumber
             : undefined,
         restockReturnedItems: ncRestock,
+        clientId: resolvedClient?.id || ncClientId || undefined,
         clientName: ncClientName.trim() || "Consumidor Final",
-        clientPhone: ncClientPhone.trim(),
+        clientPhone: ncClientPhone.trim() || resolvedClient?.phone || "",
         items: ncComputedPreview.items,
         marginPercentage:
           ncSourceType === "from_sale" && selectedNcSourceSale
@@ -1259,8 +1897,16 @@ const StockSalesModule: React.FC<Props> = ({
         generateCounterSalePDF(creditNote, config);
       }
       setNcModalOpen(false);
-      setSubTab("history");
-      setHistorySubTab("credit_notes");
+      if (ncCreditKind === "cambio" && ncProceedToPosAfter) {
+        setSaleClientId(creditNote.clientId || "");
+        setSaleClientName(creditNote.clientName);
+        setSaleClientPhone(creditNote.clientPhone || "");
+        setSaleNotes(`Entrega por cambio ${creditNote.saleNumber}`);
+        setSubTab("pos");
+      } else if (subTab !== "clients") {
+        setSubTab("history");
+        setHistorySubTab("credit_notes");
+      }
     } finally {
       setIsSubmittingNc(false);
     }
@@ -1294,37 +1940,38 @@ const StockSalesModule: React.FC<Props> = ({
   return (
     <div className="space-y-[15px] animate-in fade-in duration-300">
       {/* Header Principal + Índice de Ganancia Independiente */}
-      <div className="bg-white px-4 py-1.5 xl:h-[45px] rounded-2xl border border-slate-200 shadow-sm flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="w-8 h-8 bg-sky-600 rounded-xl flex items-center justify-center text-white shadow-sm shrink-0">
-            <Boxes size={18} />
+      <div className="bg-white px-3.5 py-2 xl:py-0 xl:h-[45px] rounded-2xl border border-slate-200 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-7 h-7 bg-sky-600 rounded-lg flex items-center justify-center text-white shadow-xs shrink-0">
+            <Boxes size={15} />
           </div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-sm font-black uppercase tracking-wider text-slate-900">
+          <div className="flex items-center gap-2 min-w-0">
+            <h2 className="text-xs lg:text-sm font-black uppercase tracking-wider text-slate-900 truncate">
               Control de Stock y Venta Mostrador
             </h2>
-            <span className="text-[9px] font-bold text-slate-400 hidden xl:inline">
-              · Precios en Base de Datos
+            <span className="text-[10px] font-semibold text-slate-400 hidden 2xl:inline whitespace-nowrap">
+              · Precios vinculados a Base de Datos
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
           {/* Índice Propio Independiente del Margen de Obra */}
-          <div className="flex items-center gap-3 bg-emerald-50 border-2 border-emerald-200 px-4 py-2 rounded-2xl">
-            <div className="flex flex-col">
-              <span className="text-[8px] font-black uppercase tracking-widest text-emerald-700">
-                Índice Venta Mostrador
-              </span>
-              <span className="text-[9px] font-semibold text-emerald-600">
-                (Indep. de Margen Obra +{config.laborPercentage}%)
-              </span>
-            </div>
-            <div className="flex items-center gap-1 bg-white border border-emerald-300 rounded-xl px-2.5 py-1">
-              <Percent size={12} className="text-emerald-600" />
+          <div
+            className="h-[30px] flex items-center gap-1.5 bg-emerald-50 border border-emerald-200 px-2.5 rounded-xl whitespace-nowrap"
+            title={`Índice independiente del margen de obra (+${config.laborPercentage}%)`}
+          >
+            <span className="text-[9px] font-black uppercase tracking-wider text-emerald-800">
+              Índice Mostrador
+            </span>
+            <span className="text-[9px] font-semibold text-emerald-600 hidden 2xl:inline">
+              (Obra +{config.laborPercentage}%)
+            </span>
+            <div className="flex items-center gap-0.5 bg-white border border-emerald-300 rounded-lg px-1.5 h-[22px]">
+              <Percent size={10} className="text-emerald-600 shrink-0" />
               <input
                 type="number"
-                className="w-14 text-right font-mono text-sm font-black text-emerald-800 outline-none bg-transparent"
+                className="w-9 text-right font-mono text-xs font-black text-emerald-800 outline-none bg-transparent"
                 value={stockMargin}
                 onChange={(e) =>
                   setConfig((prev) => ({
@@ -1336,51 +1983,70 @@ const StockSalesModule: React.FC<Props> = ({
             </div>
           </div>
 
-          {isSupabaseConfigured && !cloudReady && (
-            <button
-              onClick={() => setShowSqlModal(true)}
-              className="px-3 py-2.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-colors"
-              title="Las tablas de stock aún no fueron creadas en Supabase; operando con respaldo local."
-            >
-              <Database size={14} /> Activar Nube (SQL)
-            </button>
-          )}
+          {/* Descuento General Mostrador (se desconecta si el cliente tiene Desc. Individual activo) */}
+          <div
+            className="h-[30px] flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 px-2.5 rounded-xl whitespace-nowrap"
+            title="Descuento general por defecto en Venta Mostrador (se desconecta automáticamente cuando el cliente tiene Descuento Individual activo)"
+          >
+            <span className="text-[9px] font-black uppercase tracking-wider text-indigo-800">
+              Desc. General
+            </span>
+            <div className="flex items-center gap-0.5 bg-white border border-indigo-300 rounded-lg px-1.5 h-[22px]">
+              <Percent size={10} className="text-indigo-600 shrink-0" />
+              <input
+                type="number"
+                min="0"
+                max="100"
+                className="w-9 text-right font-mono text-xs font-black text-indigo-800 outline-none bg-transparent"
+                value={stockGeneralDiscount}
+                onChange={(e) =>
+                  setConfig((prev) => ({
+                    ...prev,
+                    stockGeneralDiscountPercentage: Math.max(
+                      0,
+                      Math.min(100, parseFloat(e.target.value) || 0),
+                    ),
+                  }))
+                }
+              />
+            </div>
+          </div>
 
           <button
             onClick={() => openStockModal()}
-            className="px-4 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-black uppercase tracking-widest shadow-md flex items-center gap-2 transition-all active:scale-95"
+            className="h-[30px] px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-[10px] font-black uppercase tracking-wider shadow-xs flex items-center gap-1.5 whitespace-nowrap transition-all active:scale-95"
           >
-            <Plus size={16} /> Ingresar Stock
+            <Plus size={14} /> Ingresar Stock
           </button>
         </div>
       </div>
 
       {/* KPIs Compactos */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
         {(
           [
             {
-              title: "Perfiles Aluminio",
+              title: "Aluminio",
               main: `${kpis.aluBars.toFixed(1)} barras`,
-              sub: `${kpis.aluMeters.toFixed(1)} m lin.`,
+              sub: `${kpis.aluMeters.toFixed(1)} m`,
               color: "text-sky-600",
             },
             {
-              title: "Cristales en Stock",
+              title: "Cristales",
               main: `${kpis.glassM2.toFixed(2)} m²`,
               sub: `${stockItems.filter((s) => s.category === "glass").length} var.`,
               color: "text-blue-600",
             },
             {
-              title: "Accesorios e Insumos",
+              title: "Accesorios",
               main: `${kpis.accUnits.toFixed(0)} un/ml`,
               sub: `${stockItems.filter((s) => s.category === "accessory").length} cód.`,
               color: "text-slate-700",
             },
             {
-              title: "Alertas Stock Bajo",
+              title: "Stock Bajo",
               main: String(kpis.lowCount),
-              sub: "Mínimo config.",
+              sub: "Bajo mín.",
               color: kpis.lowCount > 0 ? "text-amber-600" : "text-emerald-600",
             },
             {
@@ -1393,16 +2059,18 @@ const StockSalesModule: React.FC<Props> = ({
         ).map((kpi, idx) => (
           <div
             key={idx}
-            className="bg-white px-3 py-1.5 h-[35px] rounded-xl border border-slate-200 shadow-xs flex items-center justify-between gap-2 overflow-hidden"
+            className={`bg-white px-3 h-[35px] rounded-xl border border-slate-200 shadow-xs flex items-center justify-between gap-2 min-w-0 ${
+              idx === 4 ? "col-span-2 md:col-span-1" : ""
+            }`}
           >
-            <span className="text-[9px] font-black uppercase text-slate-400 shrink-0">
+            <span className="text-[9px] font-black uppercase tracking-wider text-slate-400 truncate">
               {kpi.title}
             </span>
-            <div className="flex items-center gap-2 text-right">
-              <span className={`text-xs font-black font-mono ${kpi.color}`}>
+            <div className="flex items-baseline gap-1.5 shrink-0 whitespace-nowrap">
+              <span className={`text-xs font-black font-mono tabular-nums ${kpi.color}`}>
                 {kpi.main}
               </span>
-              <span className="text-[9px] font-semibold text-slate-400 hidden xl:inline">
+              <span className="text-[9px] font-semibold text-slate-400 hidden 2xl:inline">
                 {kpi.sub}
               </span>
             </div>
@@ -1411,10 +2079,10 @@ const StockSalesModule: React.FC<Props> = ({
       </div>
 
       {/* Sub-Navegación */}
-      <div className="flex flex-wrap items-center gap-2 bg-white px-2.5 py-1.5 h-[42px] rounded-2xl border border-slate-200 shadow-xs w-fit">
+      <div className="bg-white p-1 rounded-xl border border-slate-200 shadow-xs inline-flex flex-wrap items-center gap-1">
         <button
           onClick={() => setSubTab("inventory")}
-          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+          className={`h-[30px] px-3.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap transition-all ${
             subTab === "inventory"
               ? "bg-sky-600 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
@@ -1424,7 +2092,7 @@ const StockSalesModule: React.FC<Props> = ({
         </button>
         <button
           onClick={() => setSubTab("pos")}
-          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+          className={`h-[30px] px-3.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap transition-all ${
             subTab === "pos"
               ? "bg-emerald-600 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
@@ -1432,14 +2100,32 @@ const StockSalesModule: React.FC<Props> = ({
         >
           <ShoppingCart size={14} /> Venta Mostrador
           {cart.length > 0 && (
-            <span className="bg-white text-emerald-700 px-1.5 py-0.2 rounded-full text-[8px] font-black">
+            <span className="bg-white text-emerald-700 px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none">
               {cart.length}
             </span>
           )}
         </button>
         <button
+          onClick={() => setSubTab("clients")}
+          className={`h-[30px] px-3.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap transition-all ${
+            subTab === "clients"
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "text-slate-500 hover:bg-slate-50"
+          }`}
+        >
+          <Users size={14} /> Cuentas de Clientes ({clientAccounts.length})
+          {totalPendingDeliverySales > 0 && (
+            <span
+              className="bg-amber-400 text-slate-900 px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none"
+              title="Ventas con entregas pendientes"
+            >
+              {totalPendingDeliverySales} pend.
+            </span>
+          )}
+        </button>
+        <button
           onClick={() => setSubTab("history")}
-          className={`h-[30px] px-3 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all ${
+          className={`h-[30px] px-3.5 rounded-lg text-[10px] font-black uppercase tracking-wider flex items-center gap-1.5 whitespace-nowrap transition-all ${
             subTab === "history"
               ? "bg-slate-900 text-white shadow-xs"
               : "text-slate-500 hover:bg-slate-50"
@@ -1447,7 +2133,7 @@ const StockSalesModule: React.FC<Props> = ({
         >
           <History size={14} /> Ventas, Presupuestos y NC
           {savedBudgets.length > 0 && (
-            <span className="bg-amber-400 text-slate-900 px-1.5 py-0.2 rounded-full text-[8px] font-black">
+            <span className="bg-amber-400 text-slate-900 px-1.5 py-0.5 rounded-full text-[9px] font-black leading-none">
               {savedBudgets.length}
             </span>
           )}
@@ -1456,7 +2142,7 @@ const StockSalesModule: React.FC<Props> = ({
 
       {/* ==================== TAB 1: INVENTARIO ==================== */}
       {subTab === "inventory" && (
-        <div className="bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-5">
+        <div className="bg-white p-4 lg:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           {/* Filtros */}
           <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
             <div className="flex flex-wrap gap-2">
@@ -1826,9 +2512,9 @@ const StockSalesModule: React.FC<Props> = ({
 
       {/* ==================== TAB 2: VENTA MOSTRADOR ==================== */}
       {subTab === "pos" && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6">
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           {/* Izquierda: Selector de Material */}
-          <div className="xl:col-span-5 bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-4">
+          <div className="xl:col-span-5 bg-white p-4 lg:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-3.5">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-black uppercase tracking-widest text-slate-800">
                 Agregar Material a la Venta
@@ -2284,7 +2970,7 @@ const StockSalesModule: React.FC<Props> = ({
           </div>
 
           {/* Derecha: Carrito & Confirmación */}
-          <div className="xl:col-span-7 bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg flex flex-col justify-between space-y-5">
+          <div className="xl:col-span-7 bg-white p-4 lg:p-5 rounded-2xl border border-slate-200 shadow-sm flex flex-col justify-between space-y-4">
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-slate-100 pb-3">
                 <div className="flex items-center gap-2">
@@ -2315,29 +3001,93 @@ const StockSalesModule: React.FC<Props> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="sm:col-span-2">
-                  <label className="text-[9px] font-black uppercase text-slate-400">
-                    Cliente / Razón Social
+              <div className="space-y-2.5 bg-slate-50/80 border border-slate-200 rounded-2xl p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-[9px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                    <Users size={12} className="text-indigo-600" />
+                    Cuenta de Cliente
                   </label>
-                  <input
-                    type="text"
-                    value={saleClientName}
-                    onChange={(e) => setSaleClientName(e.target.value)}
-                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
-                  />
+                  <button
+                    type="button"
+                    onClick={() => openClientModal(null, true)}
+                    className="text-[10px] font-black uppercase text-indigo-600 hover:text-indigo-800 inline-flex items-center gap-1"
+                  >
+                    <UserPlus size={12} /> Nueva Cuenta
+                  </button>
                 </div>
-                <div>
-                  <label className="text-[9px] font-black uppercase text-slate-400">
-                    Teléfono (Opcional)
-                  </label>
-                  <input
-                    type="text"
-                    value={saleClientPhone}
-                    onChange={(e) => setSaleClientPhone(e.target.value)}
-                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
-                  />
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                  <div className="sm:col-span-5">
+                    <select
+                      value={saleClientId}
+                      onChange={(e) => handleSelectPosClient(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold text-slate-800"
+                    >
+                      <option value="">Consumidor Final (Sin cuenta)</option>
+                      {stockClients.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                          {c.useIndividualDiscount
+                            ? ` · Desc. Indiv. ${c.individualDiscountPercentage || 0}%`
+                            : c.phone
+                              ? ` · ${c.phone}`
+                              : ""}
+                        </option>
+                      ))}
+                      <option value="__NEW__">+ Crear Nueva Cuenta...</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-4">
+                    <input
+                      type="text"
+                      placeholder="Nombre / Razón Social"
+                      value={saleClientName}
+                      onChange={(e) => {
+                        setSaleClientName(e.target.value);
+                        if (saleClientId) {
+                          const linked = stockClients.find((c) => c.id === saleClientId);
+                          if (linked && linked.name !== e.target.value) {
+                            setSaleClientId("");
+                          }
+                        }
+                      }}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <input
+                      type="text"
+                      placeholder="Teléfono (Opcional)"
+                      value={saleClientPhone}
+                      onChange={(e) => setSaleClientPhone(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                    />
+                  </div>
                 </div>
+                {activePosClient && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[10px]">
+                    {isPosIndividualDiscountActive ? (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-indigo-100 text-indigo-800 font-black uppercase">
+                        Descuento Individual Activo: {activePosClient.individualDiscountPercentage || 0}%
+                        <span className="font-semibold text-indigo-600 normal-case">
+                          (Desc. General {stockGeneralDiscount}% desconectado)
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold">
+                        Usa Descuento General ({stockGeneralDiscount}%)
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleJumpToClientAccount(activePosClient.id, activePosClient.name)
+                      }
+                      className="font-black uppercase text-indigo-600 hover:underline"
+                    >
+                      Ver cuenta / Configurar descuento
+                    </button>
+                  </div>
+                )}
               </div>
 
               {cart.length === 0 ? (
@@ -2355,6 +3105,11 @@ const StockSalesModule: React.FC<Props> = ({
                         <th className="p-3">Material / Línea / Color</th>
                         <th className="p-3">Modo</th>
                         <th className="p-3 text-center">Cant.</th>
+                        {posDeliveryMode === "parcial" && (
+                          <th className="p-3 text-center text-amber-700">
+                            Entrega Hoy
+                          </th>
+                        )}
                         <th className="p-3 text-right">P. Unit.</th>
                         <th className="p-3 text-right">Subtotal</th>
                         <th className="p-3"></th>
@@ -2390,6 +3145,24 @@ const StockSalesModule: React.FC<Props> = ({
                           <td className="p-3 text-center font-mono font-black">
                             {it.quantity}
                           </td>
+                          {posDeliveryMode === "parcial" && (
+                            <td className="p-3 text-center">
+                              <input
+                                type="number"
+                                step="any"
+                                min="0"
+                                max={it.quantity}
+                                value={posPartialDelivered[it.id] ?? String(it.quantity)}
+                                onChange={(e) =>
+                                  setPosPartialDelivered((prev) => ({
+                                    ...prev,
+                                    [it.id]: e.target.value,
+                                  }))
+                                }
+                                className="w-16 bg-amber-50 border border-amber-300 rounded-lg px-2 py-1 text-center font-mono font-black text-amber-900"
+                              />
+                            </td>
+                          )}
                           <td className="p-3 text-right font-mono font-bold">
                             <div>
                               ${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
@@ -2426,18 +3199,81 @@ const StockSalesModule: React.FC<Props> = ({
             </div>
 
             <div className="pt-4 border-t-2 border-slate-100 space-y-3">
+              {/* Modalidad de entrega al confirmar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+                <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
+                  <Truck size={13} className="text-sky-600" />
+                  Estado de Entrega al Confirmar:
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      { id: "entregado", label: "Entrega Completa" },
+                      { id: "parcial", label: "Entrega Parcial" },
+                      { id: "pendiente", label: "Pendiente de Retiro" },
+                    ] as const
+                  ).map((mode) => (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setPosDeliveryMode(mode.id)}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-black uppercase border transition-all ${
+                        posDeliveryMode === mode.id
+                          ? mode.id === "entregado"
+                            ? "bg-emerald-600 text-white border-emerald-700"
+                            : mode.id === "parcial"
+                              ? "bg-amber-500 text-white border-amber-600"
+                              : "bg-slate-800 text-white border-slate-900"
+                          : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
                 <div>
-                  <label className="text-[9px] font-black uppercase text-slate-400">
-                    Descuento %
-                  </label>
+                  <div className="flex items-center justify-between gap-1">
+                    <label className="text-[9px] font-black uppercase text-slate-400">
+                      {isPosIndividualDiscountActive
+                        ? "Desc. Individual %"
+                        : "Descuento General %"}
+                    </label>
+                    {isPosIndividualDiscountActive ? (
+                      <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                        Gral. {stockGeneralDiscount}% Desc.
+                      </span>
+                    ) : (
+                      stockGeneralDiscount > 0 && (
+                        <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                          General Activo
+                        </span>
+                      )
+                    )}
+                  </div>
                   <input
                     type="number"
                     min="0"
                     max="100"
                     value={saleDiscountPct}
-                    onChange={(e) => setSaleDiscountPct(e.target.value)}
-                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold"
+                    readOnly={isPosIndividualDiscountActive}
+                    onChange={(e) => {
+                      if (!isPosIndividualDiscountActive) {
+                        setSaleDiscountPct(e.target.value);
+                      }
+                    }}
+                    title={
+                      isPosIndividualDiscountActive
+                        ? "Descuento General desconectado: aplica el descuento individual configurado en esta cuenta"
+                        : "Descuento aplicado a esta operación"
+                    }
+                    className={`mt-1 w-full rounded-xl px-3 py-2 text-xs font-mono font-bold border ${
+                      isPosIndividualDiscountActive
+                        ? "bg-indigo-50 border-indigo-300 text-indigo-900 cursor-not-allowed"
+                        : "bg-slate-50 border-slate-200 text-slate-800"
+                    }`}
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -2510,9 +3346,874 @@ const StockSalesModule: React.FC<Props> = ({
         </div>
       )}
 
+      {/* ==================== TAB 2B: CUENTAS DE CLIENTES ==================== */}
+      {subTab === "clients" && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-[15px]">
+          {/* Izquierda: Directorio de Clientes */}
+          <div className="lg:col-span-4 bg-white p-4 rounded-2xl border border-slate-200 shadow-sm space-y-3 flex flex-col">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users size={16} className="text-indigo-600" />
+                <h3 className="text-xs font-black uppercase tracking-widest text-slate-800">
+                  Cuentas ({filteredClientAccounts.length})
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => openClientModal(null, false)}
+                className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1 transition-all"
+              >
+                <UserPlus size={13} /> Nuevo Cliente
+              </button>
+            </div>
+
+            <div className="relative">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                placeholder="Buscar cliente, teléfono, CUIT..."
+                value={clientSearch}
+                onChange={(e) => setClientSearch(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-3 py-2 text-xs font-semibold outline-none focus:border-indigo-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: "all", label: "Todos" },
+                  { id: "pending_delivery", label: "Pend. Entrega" },
+                  { id: "with_budgets", label: "Con Presup." },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setClientFilter(f.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider border transition-all ${
+                    clientFilter === f.id
+                      ? "bg-indigo-600 text-white border-indigo-700"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="space-y-2 max-h-[620px] overflow-y-auto pr-1">
+              {filteredClientAccounts.length === 0 ? (
+                <div className="py-10 text-center border-2 border-dashed border-slate-200 rounded-2xl text-slate-400 text-[11px] font-bold">
+                  No hay cuentas que coincidan
+                </div>
+              ) : (
+                filteredClientAccounts.map((acc) => {
+                  const isActive = activeClientAccount?.key === acc.key;
+                  return (
+                    <button
+                      key={acc.key}
+                      type="button"
+                      onClick={() => setSelectedClientKey(acc.key)}
+                      className={`w-full text-left p-3 rounded-xl border transition-all space-y-1.5 ${
+                        isActive
+                          ? "bg-indigo-50/70 border-indigo-400 shadow-xs"
+                          : "bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/60"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-black text-xs text-slate-900 truncate flex items-center gap-1.5">
+                            {acc.name}
+                            {!acc.client && !acc.isConsumidorFinal && (
+                              <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-500">
+                                Sin ficha
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-medium truncate">
+                            {acc.phone || acc.client?.cuitDni || "Sin teléfono"}
+                          </div>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <div className="font-mono font-black text-xs text-slate-900">
+                            ${acc.netTotal.toLocaleString("es-AR")}
+                          </div>
+                          <div className="text-[9px] text-slate-400 font-semibold">
+                            neto
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 text-[9px] font-black uppercase">
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {acc.sales.length} venta(s)
+                        </span>
+                        {acc.budgets.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
+                            {acc.budgets.length} pres.
+                          </span>
+                        )}
+                        {acc.creditNotes.length > 0 && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                            {acc.creditNotes.length} NC/Cambio
+                          </span>
+                        )}
+                        {acc.client?.useIndividualDiscount && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
+                            Desc. Indiv. {acc.client.individualDiscountPercentage || 0}%
+                          </span>
+                        )}
+                        {acc.pendingDeliverySalesCount > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 inline-flex items-center gap-0.5">
+                            <Clock size={9} /> {acc.pendingDeliverySalesCount} pend. entrega
+                          </span>
+                        ) : acc.sales.length > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 inline-flex items-center gap-0.5">
+                            <CheckCircle2 size={9} /> Entregado
+                          </span>
+                        ) : null}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Derecha: Legajo / Detalle de la Cuenta Seleccionada */}
+          <div className="lg:col-span-8 bg-white p-4 lg:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            {!activeClientAccount ? (
+              <div className="py-16 text-center space-y-3 text-slate-400">
+                <Users size={40} className="mx-auto opacity-30" />
+                <div className="text-xs font-black uppercase tracking-widest">
+                  Crea una cuenta de cliente o selecciona una existente
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openClientModal(null, false)}
+                  className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-[10px] font-black uppercase tracking-wider inline-flex items-center gap-1.5"
+                >
+                  <UserPlus size={14} /> Crear Primera Cuenta
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Cabecera del Cliente */}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-black text-slate-900">
+                        {activeClientAccount.name}
+                      </h3>
+                      {activeClientAccount.client?.cuitDni && (
+                        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700">
+                          CUIT/DNI: {activeClientAccount.client.cuitDni}
+                        </span>
+                      )}
+                      {!activeClientAccount.client &&
+                        !activeClientAccount.isConsumidorFinal && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openClientModal(null, false, {
+                                name: activeClientAccount.name,
+                                phone: activeClientAccount.phone,
+                              })
+                            }
+                            className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100"
+                          >
+                            + Guardar Ficha Formal
+                          </button>
+                        )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-500 font-medium">
+                      {activeClientAccount.phone && (
+                        <span className="inline-flex items-center gap-1">
+                          <Phone size={12} className="text-slate-400" />
+                          {activeClientAccount.phone}
+                        </span>
+                      )}
+                      {activeClientAccount.client?.address && (
+                        <span className="inline-flex items-center gap-1">
+                          <MapPin size={12} className="text-slate-400" />
+                          {activeClientAccount.client.address}
+                        </span>
+                      )}
+                      {activeClientAccount.client?.notes && (
+                        <span className="italic text-slate-400">
+                          "{activeClientAccount.client.notes}"
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {activeClientAccount.client && (
+                      <button
+                        type="button"
+                        onClick={() => openClientModal(activeClientAccount.client, false)}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-black uppercase inline-flex items-center gap-1"
+                      >
+                        <Edit3 size={12} /> Editar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleStartSaleForClient(
+                          activeClientAccount.client,
+                          activeClientAccount.name,
+                          activeClientAccount.phone,
+                        )
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1 shadow-xs"
+                    >
+                      <ShoppingCart size={12} /> Vender / Presupuestar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openCreditNoteModal(undefined, {
+                          clientId: activeClientAccount.client?.id,
+                          clientName: activeClientAccount.name,
+                          clientPhone: activeClientAccount.phone,
+                          defaultKind: "cambio",
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white border border-amber-300 text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                    >
+                      <ArrowLeftRight size={12} /> Cambio / NC
+                    </button>
+                  </div>
+                </div>
+
+                {/* Selector de Descuento Individual de la Cuenta */}
+                {!activeClientAccount.isConsumidorFinal && (
+                  <div
+                    className={`p-3 rounded-2xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                      activeClientAccount.client?.useIndividualDiscount
+                        ? "bg-indigo-50/80 border-indigo-300"
+                        : "bg-slate-50 border-slate-200"
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={Boolean(
+                          activeClientAccount.client?.useIndividualDiscount,
+                        )}
+                        disabled={isSavingClient}
+                        onClick={() =>
+                          handleUpdateAccountIndividualDiscount(
+                            activeClientAccount,
+                            !Boolean(
+                              activeClientAccount.client?.useIndividualDiscount,
+                            ),
+                            accountDiscountDraft,
+                          )
+                        }
+                        className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50 ${
+                          activeClientAccount.client?.useIndividualDiscount
+                            ? "bg-indigo-600"
+                            : "bg-slate-300"
+                        }`}
+                        title="Activar o desactivar descuento individual para esta cuenta"
+                      >
+                        <span
+                          className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                            activeClientAccount.client?.useIndividualDiscount
+                              ? "translate-x-5"
+                              : "translate-x-0"
+                          }`}
+                        />
+                      </button>
+
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-black uppercase tracking-wider text-slate-900">
+                            Descuento Individual
+                          </span>
+                          {activeClientAccount.client?.useIndividualDiscount ? (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-600 text-white">
+                              Activo · Desc. General ({stockGeneralDiscount}%) Desconectado
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-200 text-slate-700">
+                              Inactivo · Usa Desc. General ({stockGeneralDiscount}%)
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {activeClientAccount.client?.useIndividualDiscount
+                            ? `Al vender o presupuestar a ${activeClientAccount.name}, se desconecta el descuento general y se aplica su descuento propio.`
+                            : "Al activarlo, desconecta el descuento general y aplica únicamente el porcentaje definido para esta cuenta."}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xl px-2.5 py-1.5">
+                        <Percent size={12} className="text-indigo-600" />
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          step="any"
+                          disabled={
+                            !activeClientAccount.client?.useIndividualDiscount ||
+                            isSavingClient
+                          }
+                          value={accountDiscountDraft}
+                          onChange={(e) => setAccountDiscountDraft(e.target.value)}
+                          onBlur={() => {
+                            if (activeClientAccount.client?.useIndividualDiscount) {
+                              handleUpdateAccountIndividualDiscount(
+                                activeClientAccount,
+                                true,
+                                accountDiscountDraft,
+                              );
+                            }
+                          }}
+                          className="w-14 text-right font-mono text-xs font-black text-slate-900 outline-none bg-transparent disabled:text-slate-400"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={
+                          !activeClientAccount.client?.useIndividualDiscount ||
+                          isSavingClient
+                        }
+                        onClick={() =>
+                          handleUpdateAccountIndividualDiscount(
+                            activeClientAccount,
+                            true,
+                            accountDiscountDraft,
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-[10px] font-black uppercase tracking-wider transition-all"
+                      >
+                        {accountDiscountSavedFlash ? "Guardado" : "Guardar %"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Resumen de Cuenta */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div className="text-[9px] font-black uppercase text-slate-400">
+                      Vendido ({activeClientAccount.sales.length})
+                    </div>
+                    <div className="text-sm font-black font-mono text-slate-900">
+                      ${activeClientAccount.grossSold.toLocaleString("es-AR")}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                    <div className="text-[9px] font-black uppercase text-amber-700">
+                      NC / Cambios ({activeClientAccount.creditNotes.length})
+                    </div>
+                    <div className="text-sm font-black font-mono text-amber-800">
+                      -${activeClientAccount.totalCredited.toLocaleString("es-AR")}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <div className="text-[9px] font-black uppercase text-emerald-700">
+                      Neto Cuenta
+                    </div>
+                    <div className="text-sm font-black font-mono text-emerald-800">
+                      ${activeClientAccount.netTotal.toLocaleString("es-AR")}
+                    </div>
+                  </div>
+                  <div
+                    className={`p-2.5 rounded-xl border ${
+                      activeClientAccount.pendingDeliverySalesCount > 0
+                        ? "bg-amber-50 border-amber-300"
+                        : "bg-slate-50 border-slate-200"
+                    }`}
+                  >
+                    <div className="text-[9px] font-black uppercase text-slate-500">
+                      Entregas
+                    </div>
+                    <div
+                      className={`text-xs font-black ${
+                        activeClientAccount.pendingDeliverySalesCount > 0
+                          ? "text-amber-800"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {activeClientAccount.pendingDeliverySalesCount > 0
+                        ? `${activeClientAccount.pendingDeliverySalesCount} venta(s) pend.`
+                        : activeClientAccount.sales.length > 0
+                          ? "Todo entregado"
+                          : "Sin ventas"}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                    <div className="text-[9px] font-black uppercase text-sky-700">
+                      Presupuestos
+                    </div>
+                    <div className="text-sm font-black font-mono text-sky-800">
+                      {activeClientAccount.budgets.length}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Sub-tabs de la ficha del cliente */}
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    [
+                      {
+                        id: "sales_deliveries",
+                        label: `Qué se Vendió y Entregó (${activeClientAccount.sales.length})`,
+                      },
+                      {
+                        id: "credit_notes",
+                        label: `Cambios y Notas de Crédito (${activeClientAccount.creditNotes.length})`,
+                      },
+                      {
+                        id: "budgets",
+                        label: `Presupuestos (${activeClientAccount.budgets.length})`,
+                      },
+                      {
+                        id: "timeline",
+                        label: "Línea de Tiempo",
+                      },
+                    ] as const
+                  ).map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setClientDetailTab(t.id)}
+                      className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider border transition-all ${
+                        clientDetailTab === t.id
+                          ? "bg-slate-900 text-white border-slate-900"
+                          : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Contenido de la ficha del cliente */}
+                {clientDetailTab === "sales_deliveries" && (
+                  activeClientAccount.sales.length === 0 ? (
+                    <div className="py-10 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                      Este cliente aún no tiene ventas registradas
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {activeClientAccount.sales.map((sale) => {
+                        const delStatus = computeSaleDeliveryStatus(sale);
+                        const linkedNCs = activeClientAccount.creditNotes.filter(
+                          (nc) =>
+                            nc.relatedSaleId === sale.id ||
+                            nc.relatedSaleNumber === sale.saleNumber,
+                        );
+                        return (
+                          <div
+                            key={sale.id}
+                            className="border border-slate-200 rounded-2xl overflow-hidden"
+                          >
+                            <div className="bg-slate-50 px-3.5 py-2.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono font-black text-xs text-sky-700">
+                                  {sale.saleNumber}
+                                </span>
+                                <span className="text-[11px] text-slate-500 font-medium">
+                                  {new Date(sale.createdAt).toLocaleString("es-AR")}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                    delStatus === "entregado"
+                                      ? "bg-emerald-100 text-emerald-700"
+                                      : delStatus === "parcial"
+                                        ? "bg-amber-100 text-amber-800"
+                                        : "bg-red-100 text-red-700"
+                                  }`}
+                                >
+                                  <Truck size={10} />
+                                  {delStatus === "entregado"
+                                    ? "Entregado"
+                                    : delStatus === "parcial"
+                                      ? "Entrega Parcial"
+                                      : "Pendiente de Entrega"}
+                                </span>
+                                {linkedNCs.length > 0 && (
+                                  <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                                    {linkedNCs.length} NC/Cambio
+                                  </span>
+                                )}
+                                {sale.discountPercentage > 0 && (
+                                  <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                    Desc. {sale.discountPercentage}%
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono font-black text-sm text-slate-900 mr-2">
+                                  ${sale.total.toLocaleString("es-AR")}
+                                </span>
+                                {delStatus !== "entregado" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openDeliveryModal(sale)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                  >
+                                    <Truck size={11} /> Registrar Entrega
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openCreditNoteModal(sale, {
+                                      clientId: activeClientAccount.client?.id,
+                                      clientName: activeClientAccount.name,
+                                      clientPhone: activeClientAccount.phone,
+                                      defaultKind: "cambio",
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <ArrowLeftRight size={11} /> Cambio / NC
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => generateCounterSalePDF(sale, config)}
+                                  className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <Download size={11} /> PDF
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-left border-collapse text-xs">
+                                <thead className="bg-white border-b border-slate-100 text-[9px] font-black uppercase text-slate-400">
+                                  <tr>
+                                    <th className="px-3 py-2">Material Vendido</th>
+                                    <th className="px-3 py-2 text-center">Vendido</th>
+                                    <th className="px-3 py-2 text-center">Entregado</th>
+                                    <th className="px-3 py-2 text-center">Pendiente</th>
+                                    <th className="px-3 py-2 text-right">Subtotal</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100">
+                                  {sale.items.map((it) => {
+                                    const delivered = getSaleItemDeliveredQty(it, sale);
+                                    const pending = getSaleItemPendingQty(it, sale);
+                                    return (
+                                      <tr key={it.id}>
+                                        <td className="px-3 py-2">
+                                          <span className="font-mono font-black text-slate-800">
+                                            {it.code}
+                                          </span>{" "}
+                                          <span className="text-slate-600">
+                                            — {it.detail}
+                                          </span>
+                                          {it.category === "aluminum" && (
+                                            <span className="text-[10px] text-sky-600 font-bold ml-1.5">
+                                              ({it.line} · {it.colorName})
+                                            </span>
+                                          )}
+                                        </td>
+                                        <td className="px-3 py-2 text-center font-mono font-bold">
+                                          {it.quantity} {it.saleMode}
+                                        </td>
+                                        <td className="px-3 py-2 text-center font-mono font-bold text-emerald-700">
+                                          {delivered} {it.saleMode}
+                                        </td>
+                                        <td
+                                          className={`px-3 py-2 text-center font-mono font-black ${
+                                            pending > 0
+                                              ? "text-amber-700"
+                                              : "text-slate-400"
+                                          }`}
+                                        >
+                                          {pending > 0 ? `${pending} ${it.saleMode}` : "0"}
+                                        </td>
+                                        <td className="px-3 py-2 text-right font-mono font-bold text-slate-800">
+                                          ${it.subtotal.toLocaleString("es-AR")}
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+
+                            {sale.deliveries && sale.deliveries.length > 0 && (
+                              <div className="bg-slate-50/70 px-3.5 py-2 border-t border-slate-100 space-y-1">
+                                <div className="text-[9px] font-black uppercase text-slate-400">
+                                  Registro de Entregas:
+                                </div>
+                                {sale.deliveries.map((del) => (
+                                  <div
+                                    key={del.id}
+                                    className="text-[11px] text-slate-600 flex flex-wrap items-center gap-2"
+                                  >
+                                    <span className="font-mono text-[10px] text-slate-400">
+                                      {new Date(del.date).toLocaleString("es-AR")}
+                                    </span>
+                                    <span className="font-bold text-emerald-700">
+                                      {del.items
+                                        .map((x) => `${x.code} (${x.quantity} ${x.unit})`)
+                                        .join(", ")}
+                                    </span>
+                                    {del.note && (
+                                      <span className="text-slate-400">— {del.note}</span>
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+
+                {clientDetailTab === "credit_notes" && (
+                  activeClientAccount.creditNotes.length === 0 ? (
+                    <div className="py-10 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                      No hay cambios ni notas de crédito para este cliente
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {activeClientAccount.creditNotes.map((nc) => (
+                        <div
+                          key={nc.id}
+                          className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/40 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-black text-xs text-amber-800">
+                                {nc.saleNumber}
+                              </span>
+                              <span
+                                className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                  nc.creditKind === "cambio"
+                                    ? "bg-indigo-100 text-indigo-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {nc.creditKind === "cambio"
+                                  ? "Cambio de Material"
+                                  : "Nota de Crédito"}
+                              </span>
+                              <span className="text-[11px] text-slate-500">
+                                {new Date(nc.createdAt).toLocaleString("es-AR")}
+                              </span>
+                              {nc.relatedSaleNumber && (
+                                <span className="text-[10px] font-mono text-slate-600">
+                                  Ref: {nc.relatedSaleNumber}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-black text-sm text-amber-800">
+                                -${nc.total.toLocaleString("es-AR")}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => generateCounterSalePDF(nc, config)}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-amber-300 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Download size={11} /> PDF
+                              </button>
+                            </div>
+                          </div>
+                          <div className="text-xs text-slate-700 space-y-0.5">
+                            {nc.items.map((it) => (
+                              <div key={it.id} className="flex justify-between">
+                                <span>
+                                  <strong className="font-mono">{it.code}</strong> — {it.detail} ({it.quantity} {it.saleMode})
+                                </span>
+                                <span className="font-mono font-bold">
+                                  ${it.subtotal.toLocaleString("es-AR")}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                          {nc.notes && (
+                            <div className="text-[11px] text-slate-500 italic">
+                              Motivo: {nc.notes}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )
+                )}
+
+                {clientDetailTab === "budgets" && (
+                  activeClientAccount.budgets.length === 0 ? (
+                    <div className="py-10 text-center text-xs font-black uppercase tracking-widest text-slate-400 border-2 border-dashed border-slate-200 rounded-2xl">
+                      Este cliente no tiene presupuestos guardados
+                    </div>
+                  ) : (
+                    <div className="overflow-x-auto border border-slate-200 rounded-2xl">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-[9px] font-black uppercase text-slate-500">
+                          <tr>
+                            <th className="p-3">Presupuesto</th>
+                            <th className="p-3">Fecha</th>
+                            <th className="p-3">Ítems</th>
+                            <th className="p-3 text-right">Total</th>
+                            <th className="p-3 text-right">Acciones</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {activeClientAccount.budgets.map((budget) => (
+                            <tr key={budget.id} className="hover:bg-slate-50">
+                              <td className="p-3 font-mono font-black text-sky-700">
+                                {budget.saleNumber}
+                              </td>
+                              <td className="p-3 text-slate-500">
+                                {new Date(budget.createdAt).toLocaleString("es-AR")}
+                              </td>
+                              <td className="p-3 text-slate-600">
+                                {budget.items.length} línea(s)
+                                {budget.discountPercentage > 0 && (
+                                  <span className="ml-1.5 text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700">
+                                    -{budget.discountPercentage}%
+                                  </span>
+                                )}
+                              </td>
+                              <td className="p-3 text-right font-mono font-black">
+                                ${budget.total.toLocaleString("es-AR")}
+                              </td>
+                              <td className="p-3 text-right">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleLoadBudgetToPos(budget)}
+                                    className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-800 text-slate-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                  >
+                                    <Edit3 size={11} /> Editar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleConvertBudgetDirectlyToSale(budget)
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                  >
+                                    <Check size={11} /> Confirmar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      generateCounterSalePDF(budget, config)
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                  >
+                                    <Download size={11} /> PDF
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+
+                {clientDetailTab === "timeline" && (
+                  <div className="space-y-2">
+                    {[
+                      ...activeClientAccount.sales.map((s) => ({
+                        id: `tl_sale_${s.id}`,
+                        date: s.createdAt,
+                        type: "venta" as const,
+                        title: `Venta ${s.saleNumber}`,
+                        detail: `${s.items.length} ítem(s) · Entrega: ${computeSaleDeliveryStatus(s).toUpperCase()}${s.discountPercentage > 0 ? ` · Desc. ${s.discountPercentage}%` : ""}`,
+                        amount: `+$${s.total.toLocaleString("es-AR")}`,
+                        badgeClass: "bg-emerald-100 text-emerald-700",
+                      })),
+                      ...activeClientAccount.sales.flatMap((s) =>
+                        (s.deliveries || []).map((d) => ({
+                          id: `tl_del_${d.id}`,
+                          date: d.date,
+                          type: "entrega" as const,
+                          title: `Entrega de ${s.saleNumber}`,
+                          detail: `${d.items.map((x) => `${x.code} x${x.quantity}`).join(", ")}${d.note ? ` · ${d.note}` : ""}`,
+                          amount: "Entregado",
+                          badgeClass: "bg-teal-100 text-teal-800",
+                        })),
+                      ),
+                      ...activeClientAccount.creditNotes.map((nc) => ({
+                        id: `tl_nc_${nc.id}`,
+                        date: nc.createdAt,
+                        type: "nc" as const,
+                        title: `${nc.creditKind === "cambio" ? "Cambio" : "Nota de Crédito"} ${nc.saleNumber}`,
+                        detail: `${nc.relatedSaleNumber ? `Ref. ${nc.relatedSaleNumber} · ` : ""}${nc.items.length} ítem(s)${nc.notes ? ` · ${nc.notes}` : ""}`,
+                        amount: `-$${nc.total.toLocaleString("es-AR")}`,
+                        badgeClass: "bg-amber-100 text-amber-800",
+                      })),
+                      ...activeClientAccount.budgets.map((b) => ({
+                        id: `tl_pres_${b.id}`,
+                        date: b.createdAt,
+                        type: "presupuesto" as const,
+                        title: `Presupuesto ${b.saleNumber}`,
+                        detail: `${b.items.length} ítem(s)${b.discountPercentage > 0 ? ` · Desc. ${b.discountPercentage}%` : ""}`,
+                        amount: `$${b.total.toLocaleString("es-AR")}`,
+                        badgeClass: "bg-sky-100 text-sky-700",
+                      })),
+                    ]
+                      .sort((a, b) => b.date.localeCompare(a.date))
+                      .map((ev) => (
+                        <div
+                          key={ev.id}
+                          className="flex items-center justify-between gap-3 p-3 rounded-xl border border-slate-200 bg-slate-50/50 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span
+                                className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${ev.badgeClass}`}
+                              >
+                                {ev.type === "venta"
+                                  ? "Venta"
+                                  : ev.type === "entrega"
+                                    ? "Entrega"
+                                    : ev.type === "nc"
+                                      ? "NC / Cambio"
+                                      : "Presupuesto"}
+                              </span>
+                              <span className="font-bold text-slate-900">
+                                {ev.title}
+                              </span>
+                              <span className="text-[10px] text-slate-400">
+                                {new Date(ev.date).toLocaleString("es-AR")}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-600 mt-0.5 truncate">
+                              {ev.detail}
+                            </div>
+                          </div>
+                          <div className="font-mono font-black text-slate-800 shrink-0">
+                            {ev.amount}
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* ==================== TAB 3: VENTAS, PRESUPUESTOS, NOTAS DE CRÉDITO Y MOVIMIENTOS ==================== */}
       {subTab === "history" && (
-        <div className="bg-white p-5 lg:p-6 rounded-[2rem] border-2 border-slate-200 shadow-lg space-y-4">
+        <div className="bg-white p-4 lg:p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2">
               <button
@@ -2579,48 +4280,87 @@ const StockSalesModule: React.FC<Props> = ({
                       <th className="p-3">Comprobante</th>
                       <th className="p-3">Fecha</th>
                       <th className="p-3">Cliente</th>
+                      <th className="p-3">Entrega</th>
                       <th className="p-3">Ítems</th>
                       <th className="p-3 text-right">Total</th>
                       <th className="p-3 text-right">Acciones</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {confirmedSales.map((sale) => (
-                      <tr key={sale.id} className="hover:bg-slate-50">
-                        <td className="p-3 font-mono font-black text-sky-700">
-                          {sale.saleNumber}
-                        </td>
-                        <td className="p-3 text-slate-500 font-medium">
-                          {new Date(sale.createdAt).toLocaleString("es-AR")}
-                        </td>
-                        <td className="p-3 font-bold text-slate-800">
-                          {sale.clientName}
-                        </td>
-                        <td className="p-3 text-slate-600">
-                          {sale.items.length} línea(s)
-                        </td>
-                        <td className="p-3 text-right font-mono font-black text-slate-900">
-                          ${sale.total.toLocaleString("es-AR")}
-                        </td>
-                        <td className="p-3 text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                    {confirmedSales.map((sale) => {
+                      const delStatus = computeSaleDeliveryStatus(sale);
+                      return (
+                        <tr key={sale.id} className="hover:bg-slate-50">
+                          <td className="p-3 font-mono font-black text-sky-700">
+                            {sale.saleNumber}
+                          </td>
+                          <td className="p-3 text-slate-500 font-medium">
+                            {new Date(sale.createdAt).toLocaleString("es-AR")}
+                          </td>
+                          <td className="p-3 font-bold text-slate-800">
                             <button
-                              onClick={() => openCreditNoteModal(sale)}
-                              className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
-                              title="Crear Nota de Crédito por devolución de material"
+                              type="button"
+                              onClick={() =>
+                                handleJumpToClientAccount(sale.clientId, sale.clientName)
+                              }
+                              className="hover:text-indigo-600 hover:underline text-left"
+                              title="Ver cuenta de este cliente"
                             >
-                              <RotateCcw size={12} /> Nota Crédito
+                              {sale.clientName}
                             </button>
-                            <button
-                              onClick={() => generateCounterSalePDF(sale, config)}
-                              className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                delStatus === "entregado"
+                                  ? "bg-emerald-100 text-emerald-700"
+                                  : delStatus === "parcial"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-red-100 text-red-700"
+                              }`}
                             >
-                              <Download size={13} /> PDF
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {delStatus === "entregado"
+                                ? "Entregado"
+                                : delStatus === "parcial"
+                                  ? "Parcial"
+                                  : "Pendiente"}
+                            </span>
+                          </td>
+                          <td className="p-3 text-slate-600">
+                            {sale.items.length} línea(s)
+                          </td>
+                          <td className="p-3 text-right font-mono font-black text-slate-900">
+                            ${sale.total.toLocaleString("es-AR")}
+                          </td>
+                          <td className="p-3 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {delStatus !== "entregado" && (
+                                <button
+                                  onClick={() => openDeliveryModal(sale)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                                  title="Registrar entrega pendiente"
+                                >
+                                  <Truck size={12} /> Entregar
+                                </button>
+                              )}
+                              <button
+                                onClick={() => openCreditNoteModal(sale)}
+                                className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-600 text-amber-800 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                                title="Crear Nota de Crédito o Cambio"
+                              >
+                                <RotateCcw size={12} /> NC / Cambio
+                              </button>
+                              <button
+                                onClick={() => generateCounterSalePDF(sale, config)}
+                                className="px-2.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Download size={13} /> PDF
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -2653,7 +4393,16 @@ const StockSalesModule: React.FC<Props> = ({
                           {new Date(budget.createdAt).toLocaleString("es-AR")}
                         </td>
                         <td className="p-3 font-bold text-slate-800">
-                          {budget.clientName}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleJumpToClientAccount(budget.clientId, budget.clientName)
+                            }
+                            className="hover:text-indigo-600 hover:underline text-left"
+                            title="Ver cuenta de este cliente"
+                          >
+                            {budget.clientName}
+                          </button>
                         </td>
                         <td className="p-3 text-slate-600">
                           {budget.items.length} línea(s)
@@ -2733,13 +4482,31 @@ const StockSalesModule: React.FC<Props> = ({
                     {creditNotes.map((nc) => (
                       <tr key={nc.id} className="hover:bg-slate-50">
                         <td className="p-3 font-mono font-black text-amber-700">
-                          {nc.saleNumber}
+                          <div>{nc.saleNumber}</div>
+                          <span
+                            className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded ${
+                              nc.creditKind === "cambio"
+                                ? "bg-indigo-100 text-indigo-700"
+                                : "bg-amber-100 text-amber-700"
+                            }`}
+                          >
+                            {nc.creditKind === "cambio" ? "Cambio" : "Devolución"}
+                          </span>
                         </td>
                         <td className="p-3 text-slate-500 font-medium">
                           {new Date(nc.createdAt).toLocaleString("es-AR")}
                         </td>
                         <td className="p-3 font-bold text-slate-800">
-                          {nc.clientName}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleJumpToClientAccount(nc.clientId, nc.clientName)
+                            }
+                            className="hover:text-indigo-600 hover:underline text-left"
+                            title="Ver cuenta de este cliente"
+                          >
+                            {nc.clientName}
+                          </button>
                           {nc.notes && (
                             <div className="text-[10px] font-normal text-slate-400 truncate max-w-[220px]">
                               {nc.notes}
@@ -3124,7 +4891,7 @@ const StockSalesModule: React.FC<Props> = ({
         </div>
       )}
 
-      {/* ==================== MODAL NOTA DE CRÉDITO POR DEVOLUCIÓN ==================== */}
+      {/* ==================== MODAL NOTA DE CRÉDITO / CAMBIO ==================== */}
       {ncModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <form
@@ -3133,9 +4900,15 @@ const StockSalesModule: React.FC<Props> = ({
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div className="flex items-center gap-2">
-                <RotateCcw size={18} className="text-amber-600" />
+                {ncCreditKind === "cambio" ? (
+                  <ArrowLeftRight size={18} className="text-indigo-600" />
+                ) : (
+                  <RotateCcw size={18} className="text-amber-600" />
+                )}
                 <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
-                  Nota de Crédito por Devolución de Material
+                  {ncCreditKind === "cambio"
+                    ? "Cambio de Material (Nota de Crédito)"
+                    : "Nota de Crédito por Devolución de Material"}
                 </h3>
               </div>
               <button
@@ -3150,10 +4923,45 @@ const StockSalesModule: React.FC<Props> = ({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
+                onClick={() => {
+                  setNcCreditKind("devolucion");
+                  if (ncNotes === "Cambio de material") {
+                    setNcNotes("Devolución de material sin uso");
+                  }
+                }}
+                className={`py-2 rounded-xl text-[10px] font-black uppercase border flex items-center justify-center gap-1.5 ${
+                  ncCreditKind === "devolucion"
+                    ? "bg-amber-600 text-white border-amber-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <RotateCcw size={13} /> Devolución (Nota de Crédito)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNcCreditKind("cambio");
+                  if (ncNotes === "Devolución de material sin uso") {
+                    setNcNotes("Cambio de material");
+                  }
+                }}
+                className={`py-2 rounded-xl text-[10px] font-black uppercase border flex items-center justify-center gap-1.5 ${
+                  ncCreditKind === "cambio"
+                    ? "bg-indigo-600 text-white border-indigo-700"
+                    : "bg-slate-50 text-slate-600 border-slate-200"
+                }`}
+              >
+                <ArrowLeftRight size={13} /> Cambio de Material
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
                 onClick={() => setNcSourceType("from_sale")}
                 className={`py-2 rounded-xl text-[10px] font-black uppercase border ${
                   ncSourceType === "from_sale"
-                    ? "bg-amber-600 text-white border-amber-700"
+                    ? "bg-slate-900 text-white border-slate-900"
                     : "bg-slate-50 text-slate-600 border-slate-200"
                 }`}
               >
@@ -3164,7 +4972,7 @@ const StockSalesModule: React.FC<Props> = ({
                 onClick={() => setNcSourceType("direct")}
                 className={`py-2 rounded-xl text-[10px] font-black uppercase border ${
                   ncSourceType === "direct"
-                    ? "bg-amber-600 text-white border-amber-700"
+                    ? "bg-slate-900 text-white border-slate-900"
                     : "bg-slate-50 text-slate-600 border-slate-200"
                 }`}
               >
@@ -3196,6 +5004,7 @@ const StockSalesModule: React.FC<Props> = ({
                               init[it.id] = "0";
                             });
                             setNcReturnQtys(init);
+                            setNcClientId(found.clientId || "");
                             setNcClientName(found.clientName || "Consumidor Final");
                             setNcClientPhone(found.clientPhone || "");
                           }
@@ -3452,10 +5261,35 @@ const StockSalesModule: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="text-[9px] font-black uppercase text-slate-400">
-                  Cliente
+                  Cuenta de Cliente
+                </label>
+                <select
+                  value={ncClientId}
+                  onChange={(e) => {
+                    const cid = e.target.value;
+                    setNcClientId(cid);
+                    const found = stockClients.find((c) => c.id === cid);
+                    if (found) {
+                      setNcClientName(found.name);
+                      setNcClientPhone(found.phone || "");
+                    }
+                  }}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-2 text-xs font-bold"
+                >
+                  <option value="">Sin cuenta / Libre</option>
+                  {stockClients.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Nombre Cliente
                 </label>
                 <input
                   type="text"
@@ -3467,7 +5301,7 @@ const StockSalesModule: React.FC<Props> = ({
               </div>
               <div>
                 <label className="text-[9px] font-black uppercase text-slate-400">
-                  Motivo de la devolución
+                  Motivo / Observación
                 </label>
                 <input
                   type="text"
@@ -3494,8 +5328,18 @@ const StockSalesModule: React.FC<Props> = ({
                     checked={ncAutoPdf}
                     onChange={(e) => setNcAutoPdf(e.target.checked)}
                   />
-                  Descargar Nota de Crédito en PDF
+                  Descargar comprobante en PDF
                 </label>
+                {ncCreditKind === "cambio" && (
+                  <label className="flex items-center gap-2 text-xs font-bold text-indigo-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ncProceedToPosAfter}
+                      onChange={(e) => setNcProceedToPosAfter(e.target.checked)}
+                    />
+                    Luego abrir Venta Mostrador para entregar material nuevo
+                  </label>
+                )}
               </div>
               <div className="text-right">
                 <div className="text-[9px] font-black uppercase tracking-widest text-amber-800">
@@ -3520,63 +5364,387 @@ const StockSalesModule: React.FC<Props> = ({
                 disabled={
                   ncComputedPreview.items.length === 0 || isSubmittingNc
                 }
-                className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
+                className={`flex-1 py-2.5 rounded-xl disabled:opacity-40 text-white text-xs font-black uppercase shadow-md ${
+                  ncCreditKind === "cambio"
+                    ? "bg-indigo-600 hover:bg-indigo-700"
+                    : "bg-amber-600 hover:bg-amber-700"
+                }`}
               >
                 {isSubmittingNc
                   ? "Emitiendo..."
-                  : ncRestock
-                    ? "Emitir NC y Reingresar Stock"
-                    : "Emitir Nota de Crédito"}
+                  : ncCreditKind === "cambio"
+                    ? "Registrar Cambio y Nota de Crédito"
+                    : ncRestock
+                      ? "Emitir NC y Reingresar Stock"
+                      : "Emitir Nota de Crédito"}
               </button>
             </div>
           </form>
         </div>
       )}
 
-      {/* ==================== MODAL SQL SUPABASE ==================== */}
-      {showSqlModal && (
+      {/* ==================== MODAL CUENTA DE CLIENTE ==================== */}
+      {clientModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-6 shadow-2xl border border-slate-200 space-y-4">
+          <form
+            onSubmit={handleSaveClientSubmit}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-200"
+          >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
-                Sincronización Cloud de Stock (Supabase SQL)
-              </h3>
+              <div className="flex items-center gap-2">
+                <Users size={18} className="text-indigo-600" />
+                <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                  {editingClientRecord
+                    ? "Editar Cuenta de Cliente"
+                    : "Nueva Cuenta de Cliente"}
+                </h3>
+              </div>
               <button
-                onClick={() => setShowSqlModal(false)}
+                type="button"
+                onClick={() => setClientModalOpen(false)}
                 className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
               >
                 <X size={18} />
               </button>
             </div>
-            <p className="text-xs text-slate-600 leading-relaxed">
-              Actualmente el stock funciona y se guarda de forma local en este navegador. Para sincronizar Inventario, Movimientos y Ventas Mostrador entre todos tus dispositivos en la nube, ejecuta el archivo{" "}
-              <span className="font-mono font-bold text-sky-700">stock_schema.sql</span> en el{" "}
-              <span className="font-bold">SQL Editor</span> de tu proyecto Supabase.
-            </p>
-            <pre className="bg-slate-900 text-slate-100 p-3 rounded-2xl text-[10px] font-mono overflow-x-auto max-h-48">
-              {SQL_SNIPPET}
-            </pre>
-            <div className="flex justify-end gap-2">
-              <button
-                onClick={() => {
-                  navigator.clipboard?.writeText(SQL_SNIPPET);
-                  setCopiedSql(true);
-                  setTimeout(() => setCopiedSql(false), 2000);
-                }}
-                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-black uppercase flex items-center gap-1.5"
+
+            <div className="space-y-3">
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Nombre / Razón Social *
+                </label>
+                <input
+                  type="text"
+                  value={clientFormName}
+                  onChange={(e) => setClientFormName(e.target.value)}
+                  placeholder="Ej: Constructora Norte SRL / Juan Pérez"
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  required
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Teléfono / WhatsApp
+                  </label>
+                  <input
+                    type="text"
+                    value={clientFormPhone}
+                    onChange={(e) => setClientFormPhone(e.target.value)}
+                    placeholder="+54 9 11..."
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    CUIT / DNI
+                  </label>
+                  <input
+                    type="text"
+                    value={clientFormCuit}
+                    onChange={(e) => setClientFormCuit(e.target.value)}
+                    placeholder="20-00000000-0"
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Dirección / Obra
+                  </label>
+                  <input
+                    type="text"
+                    value={clientFormAddress}
+                    onChange={(e) => setClientFormAddress(e.target.value)}
+                    placeholder="Calle, Localidad..."
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+                  />
+                </div>
+                <div>
+                  <label className="text-[9px] font-black uppercase text-slate-400">
+                    Email
+                  </label>
+                  <input
+                    type="email"
+                    value={clientFormEmail}
+                    onChange={(e) => setClientFormEmail(e.target.value)}
+                    placeholder="cliente@correo.com"
+                    className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Notas de Cuenta
+                </label>
+                <input
+                  type="text"
+                  value={clientFormNotes}
+                  onChange={(e) => setClientFormNotes(e.target.value)}
+                  placeholder="Condición habitual, personas autorizadas a retirar..."
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+                />
+              </div>
+
+              <div
+                className={`p-3 rounded-2xl border space-y-2 ${
+                  clientFormUseIndivDiscount
+                    ? "bg-indigo-50/70 border-indigo-300"
+                    : "bg-slate-50 border-slate-200"
+                }`}
               >
-                <Copy size={14} /> {copiedSql ? "Copiado" : "Copiar Referencia"}
-              </button>
-              <button
-                onClick={() => setShowSqlModal(false)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-black uppercase"
-              >
-                Cerrar
-              </button>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={clientFormUseIndivDiscount}
+                      onClick={() =>
+                        setClientFormUseIndivDiscount((prev) => !prev)
+                      }
+                      className={`relative inline-flex h-5 w-10 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ${
+                        clientFormUseIndivDiscount
+                          ? "bg-indigo-600"
+                          : "bg-slate-300"
+                      }`}
+                    >
+                      <span
+                        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition duration-200 ${
+                          clientFormUseIndivDiscount
+                            ? "translate-x-5"
+                            : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                    <span className="text-[10px] font-black uppercase tracking-wider text-slate-800">
+                      Selector de Descuento Individual
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xl px-2 py-1">
+                    <Percent size={11} className="text-indigo-600" />
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="any"
+                      disabled={!clientFormUseIndivDiscount}
+                      value={clientFormIndivDiscountPct}
+                      onChange={(e) =>
+                        setClientFormIndivDiscountPct(e.target.value)
+                      }
+                      className="w-12 text-right font-mono text-xs font-black text-slate-900 outline-none bg-transparent disabled:text-slate-400"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {clientFormUseIndivDiscount
+                    ? `Desconecta el descuento general (${stockGeneralDiscount}%) y aplica ${Number(clientFormIndivDiscountPct || 0)}% a este cliente.`
+                    : `Desactivado: aplica el descuento general (${stockGeneralDiscount}%).`}
+                </p>
+              </div>
             </div>
-          </div>
+
+            <div className="flex items-center justify-between gap-2 pt-2">
+              {editingClientRecord ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (
+                      window.confirm(
+                        `¿Eliminar la ficha de "${editingClientRecord.name}"? (Sus comprobantes históricos se conservarán)`,
+                      )
+                    ) {
+                      await onDeleteStockClient(editingClientRecord.id);
+                      setClientModalOpen(false);
+                    }
+                  }}
+                  className="px-3 py-2.5 rounded-xl bg-red-50 hover:bg-red-600 text-red-600 hover:text-white text-[10px] font-black uppercase transition-colors"
+                >
+                  Eliminar Ficha
+                </button>
+              ) : (
+                <div />
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClientModalOpen(false)}
+                  className="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-black uppercase"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingClient || !clientFormName.trim()}
+                  className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
+                >
+                  {isSavingClient ? "Guardando..." : "Guardar Cuenta"}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
+
+      {/* ==================== MODAL REGISTRAR ENTREGA ==================== */}
+      {deliveryModalSale && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmDeliverySubmit}
+            className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Truck size={18} className="text-emerald-600" />
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                    Registrar Entrega · {deliveryModalSale.saleNumber}
+                  </h3>
+                  <div className="text-[11px] font-bold text-slate-500">
+                    Cliente: {deliveryModalSale.clientName}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDeliveryModalSaleId(null)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="border border-slate-200 rounded-2xl overflow-hidden">
+              <div className="bg-slate-50 px-3 py-2 border-b border-slate-200 flex items-center justify-between">
+                <span className="text-[9px] font-black uppercase text-slate-500">
+                  Cantidades pendientes de entrega
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const all: Record<string, string> = {};
+                    deliveryModalSale.items.forEach((it) => {
+                      all[it.id] = String(getSaleItemPendingQty(it, deliveryModalSale));
+                    });
+                    setDeliveryInputQtys(all);
+                  }}
+                  className="text-[10px] font-black uppercase text-emerald-700 hover:underline"
+                >
+                  Completar todo lo pendiente
+                </button>
+              </div>
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {deliveryModalSale.items.map((it) => {
+                  const delivered = getSaleItemDeliveredQty(it, deliveryModalSale);
+                  const pending = getSaleItemPendingQty(it, deliveryModalSale);
+                  return (
+                    <div
+                      key={it.id}
+                      className="p-3 flex items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-mono font-black text-slate-900">
+                          {it.code}{" "}
+                          <span className="font-sans font-semibold text-slate-600">
+                            — {it.detail}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          Vendido: {it.quantity} {it.saleMode} · Ya entregado:{" "}
+                          <strong className="text-emerald-700">{delivered}</strong> ·
+                          Pendiente:{" "}
+                          <strong className="text-amber-700">{pending}</strong>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[9px] font-black uppercase text-slate-400">
+                          Entrega ahora:
+                        </span>
+                        <input
+                          type="number"
+                          step="any"
+                          min="0"
+                          max={pending}
+                          disabled={pending <= 0}
+                          value={deliveryInputQtys[it.id] ?? "0"}
+                          onChange={(e) =>
+                            setDeliveryInputQtys((prev) => ({
+                              ...prev,
+                              [it.id]: e.target.value,
+                            }))
+                          }
+                          className="w-20 bg-emerald-50 border border-emerald-300 rounded-xl px-2.5 py-1.5 text-right font-mono font-black text-emerald-900 disabled:opacity-40"
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Observación / Quién retira / N° Remito
+              </label>
+              <input
+                type="text"
+                value={deliveryNote}
+                onChange={(e) => setDeliveryNote(e.target.value)}
+                placeholder="Ej: Retiró flete / Remito 0045"
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+              />
+            </div>
+
+            {deliveryModalSale.deliveries &&
+              deliveryModalSale.deliveries.length > 0 && (
+                <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                  <div className="text-[9px] font-black uppercase text-slate-400">
+                    Entregas anteriores de esta venta:
+                  </div>
+                  <div className="space-y-1 max-h-28 overflow-y-auto text-[11px]">
+                    {deliveryModalSale.deliveries.map((d) => (
+                      <div key={d.id} className="text-slate-600">
+                        <span className="font-mono text-[10px] text-slate-400 mr-2">
+                          {new Date(d.date).toLocaleString("es-AR")}
+                        </span>
+                        <span className="font-bold text-slate-800">
+                          {d.items
+                            .map((x) => `${x.code} (${x.quantity} ${x.unit})`)
+                            .join(", ")}
+                        </span>
+                        {d.note && (
+                          <span className="text-slate-400 ml-1">— {d.note}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setDeliveryModalSaleId(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-black uppercase"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingDelivery}
+                className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
+              >
+                {isSavingDelivery ? "Guardando..." : "Confirmar Entrega"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
     </div>
   );
 };
