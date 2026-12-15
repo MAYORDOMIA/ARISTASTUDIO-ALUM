@@ -336,6 +336,48 @@ export const RecipeIllustrationPreview: React.FC<{ visualType: string }> = ({ vi
         <path d="M 100 60 L 120 60 M 115 55 L 120 60 L 115 65" stroke="#0ea5e9" strokeWidth="1.5" fill="none" />
       </g>
     );
+  } else if (vt.includes("guillotin")) {
+    const isFijaSup = vt.includes("fija_sup");
+    const is90 = vt.includes("_90");
+    const pT = 4;
+    const zH = is90 ? 7 : 4;
+    content = (
+      <g>
+        <rect x="15" y="15" width="130" height="90" fill="#f8fafc" stroke="#334155" strokeWidth="3" rx="2" />
+        {/* Hoja Superior */}
+        <g>
+          {renderGlassPanel(18 + pT, 18 + pT, 124 - pT * 2, 46 - pT - zH)}
+          {is90 ? (
+            <>
+              {renderProfile(18, 18, pT, 46)}
+              {renderProfile(142 - pT, 18, pT, 46)}
+              {renderProfile(18 + pT, 18, 124 - pT * 2, pT)}
+              {renderProfile(18 + pT, 18 + 46 - zH, 124 - pT * 2, zH, true)}
+            </>
+          ) : (
+            renderLeafMiterTop90Bottom(18, 18, 124, 46, pT, pT)
+          )}
+          {!isFijaSup && (
+            <path d="M 80 28 L 80 48 M 75 43 L 80 48 L 85 43" stroke="#0ea5e9" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+          )}
+        </g>
+        {/* Hoja Inferior */}
+        <g>
+          {renderGlassPanel(18 + pT, 57 + pT, 124 - pT * 2, 45 - pT - zH)}
+          {is90 ? (
+            <>
+              {renderProfile(18, 57, pT, 45)}
+              {renderProfile(142 - pT, 57, pT, 45)}
+              {renderProfile(18 + pT, 57, 124 - pT * 2, pT)}
+              {renderProfile(18 + pT, 57 + 45 - zH, 124 - pT * 2, zH, true)}
+            </>
+          ) : (
+            renderLeafMiterTop90Bottom(18, 57, 124, 45, pT, pT)
+          )}
+          <path d="M 80 91 L 80 71 M 75 76 L 80 71 L 85 76" stroke="#0ea5e9" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" fill="none" />
+        </g>
+      </g>
+    );
   } else if (vt.includes("fixed") || vt.includes("fijo") || vt.includes("paño")) {
     content = (
       <g>
@@ -632,6 +674,21 @@ const DEFAULT_VISUAL_TYPES: CustomVisualType[] = [
     id: "baranda_mini_poste",
     label: "BARANDA MINI POSTE",
     description: "Vidrio con dos mini postes inferiores.",
+  },
+  {
+    id: "guillotina",
+    label: "V. GUILLOTINA 2H 45°",
+    description: "2 hojas verticales (sube y baja). Marco y hojas a 45°.",
+  },
+  {
+    id: "guillotina_90",
+    label: "V. GUILLOTINA 2H 90°",
+    description: "2 hojas verticales a 90° (sube y baja).",
+  },
+  {
+    id: "guillotina_fija_sup",
+    label: "V. GUILLOTINA (SUP. FIJA / INF. MÓVIL)",
+    description: "Hoja superior fija y hoja inferior corrediza vertical.",
   },
   {
     id: "baranda_mini_poste_pasamano",
@@ -1749,7 +1806,12 @@ const ProductRecipeEditor: React.FC<Props> = ({
                               updateRecipe(recipe.id, { visualType: e.target.value })
                             }
                           >
-                            {DEFAULT_VISUAL_TYPES.map((vt) => (
+                            {[
+                              ...DEFAULT_VISUAL_TYPES,
+                              ...(customVisualTypes || []).filter(
+                                (c) => !DEFAULT_VISUAL_TYPES.some((d) => d.id === c.id),
+                              ),
+                            ].map((vt) => (
                               <option key={vt.id} value={vt.id}>
                                 {vt.label}
                               </option>

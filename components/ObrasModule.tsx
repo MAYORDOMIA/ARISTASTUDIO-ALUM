@@ -188,6 +188,7 @@ const ObrasModule: React.FC<Props> = ({
         if (!recipe.leaves) {
           if (visualType.includes("sliding_3") || visualType.includes("corrediza_3")) numLeaves = 3;
           else if (visualType.includes("sliding_4") || visualType.includes("corrediza_4")) numLeaves = 4;
+          else if (visualType.includes("guillotin")) numLeaves = 2;
           else if (visualType.includes("sliding") || visualType.includes("corrediza")) numLeaves = 2;
           else if (visualType.includes("double") || visualType.includes("doble") || visualType.includes("2h")) numLeaves = 2;
         }
@@ -542,7 +543,7 @@ const ObrasModule: React.FC<Props> = ({
         const adjustedW = modW - Number(recipe.glassDeductionW || 0);
         const adjustedH = modH - Number(recipe.glassDeductionH || 0);
         let leafBaseW = adjustedW;
-        if (visualType.includes("sliding") || numLeaves > 1) leafBaseW = adjustedW / numLeaves;
+        if (!visualType.includes("guillotin") && (visualType.includes("sliding") || numLeaves > 1)) leafBaseW = adjustedW / numLeaves;
         const isDVH = Boolean(mod.isDVH || mod.dvhCameraId);
         const gWForm = isDVH && recipe.dvhFormulaW ? recipe.dvhFormulaW : (recipe.glassFormulaW || "W");
         const gW = evaluateFormula(
@@ -623,7 +624,7 @@ const ObrasModule: React.FC<Props> = ({
               // Ignore if it's already counted as a slat OR not an "ml" panel.
               const slatId = mod.slatProfileIds?.[pIdx];
               if (bp && bp.unit === "ml" && !slatId) {
-                const leafW = visualType.includes("sliding") || numLeaves > 1 ? modW / numLeaves : modW;
+                const leafW = !visualType.includes("guillotin") && (visualType.includes("sliding") || numLeaves > 1) ? modW / numLeaves : modW;
                 const totalCutLen = (leafW + config.discWidth) * numLeaves * item.quantity;
                 const weight = (totalCutLen / 1000) * (bp.weightPerMeter || 0);
                 const existing = summary.get(bp.id) || {

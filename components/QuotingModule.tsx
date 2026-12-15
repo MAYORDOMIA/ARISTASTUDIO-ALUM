@@ -965,9 +965,10 @@ export const drawDetailedOpening = (
     ctx.restore();
     }
     /* Símbolos de Apertura */ if (
-      !visualType.includes("sliding") &&
-      !visualType.includes("fija") &&
-      !visualType.includes("paño")
+      visualType.includes("guillotin") ||
+      (!visualType.includes("sliding") &&
+        !visualType.includes("fija") &&
+        !visualType.includes("paño"))
     ) {
       ctx.save();
       ctx.strokeStyle = "rgba(15, 23, 42, 0.8)";
@@ -979,7 +980,25 @@ export const drawDetailedOpening = (
       const y2 = ly + lh;
       const cx = lx + lw / 2;
       const cy = ly + lh / 2;
-      if (leafType.includes("banderola")) {
+      if (leafType.includes("guillotin")) {
+        const isFijaSup = leafType.includes("fija_sup");
+        if (!(isFijaSup && leafIndex === 0)) {
+          const glassInnerH = Math.max(8, lh - leafT - bT);
+          const glassCy = ly + leafT + glassInnerH / 2;
+          const arrowLen = Math.max(10, Math.min(glassInnerH * 0.62, 34));
+          const headSize = Math.max(3.5, Math.min(arrowLen * 0.34, 7));
+          const dir = leafIndex === 0 ? 1 : -1;
+          const aStartY = glassCy - (dir * arrowLen) / 2;
+          const aEndY = glassCy + (dir * arrowLen) / 2;
+          ctx.lineWidth = 1.6;
+          ctx.moveTo(cx, aStartY);
+          ctx.lineTo(cx, aEndY);
+          ctx.moveTo(cx - headSize, aEndY - dir * headSize);
+          ctx.lineTo(cx, aEndY);
+          ctx.lineTo(cx + headSize, aEndY - dir * headSize);
+          ctx.stroke();
+        }
+      } else if (leafType.includes("banderola")) {
         /* Banderola: Bisagra abajo */ ctx.moveTo(x1, y1);
         ctx.lineTo(cx, y2);
         ctx.lineTo(x2, y1);
@@ -1366,6 +1385,35 @@ export const drawDetailedOpening = (
           2,
         );
       }
+    } else if (visualType.includes("guillotin")) {
+      const overlap = Math.min(innerH * 0.14, 24 * pxPerMm);
+      const leafH = innerH / 2 + overlap;
+      drawLeaf(
+        innerX,
+        innerY,
+        leafH,
+        innerW,
+        leafForce90,
+        leafForce90,
+        extras?.mosquitero || false,
+        visualType,
+        y + h,
+        0,
+        2,
+      );
+      drawLeaf(
+        innerX,
+        innerY + innerH - leafH,
+        leafH,
+        innerW,
+        leafForce90,
+        leafForce90,
+        false,
+        visualType,
+        y + h,
+        1,
+        2,
+      );
     } else if (
       visualType.includes("swing") ||
       visualType.includes("door") ||

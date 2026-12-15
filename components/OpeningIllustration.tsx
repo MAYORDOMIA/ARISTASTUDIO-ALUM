@@ -88,7 +88,9 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
 
     if (!resolvedVt) {
       const text = `${recipe?.name || name || ""} ${recipe?.type || ""}`.toLowerCase();
-      if (text.includes("4 hojas") || text.includes("4h")) {
+      if (text.includes("guillotin")) {
+        resolvedVt = "guillotina";
+      } else if (text.includes("4 hojas") || text.includes("4h")) {
         resolvedVt = "sliding_4_45";
       } else if (text.includes("3 hojas") || text.includes("3h")) {
         resolvedVt = "sliding_3_45";
@@ -342,7 +344,9 @@ export function renderOpeningToDataUrl(options: {
     let resolvedVt = (visualType || recipe?.visualType || "").trim();
     if (!resolvedVt) {
       const text = `${recipe?.name || name || ""} ${recipe?.type || ""}`.toLowerCase();
-      if (text.includes("4 hojas") || text.includes("4h")) {
+      if (text.includes("guillotin")) {
+        resolvedVt = "guillotina";
+      } else if (text.includes("4 hojas") || text.includes("4h")) {
         resolvedVt = "sliding_4_45";
       } else if (text.includes("3 hojas") || text.includes("3h")) {
         resolvedVt = "sliding_3_45";
