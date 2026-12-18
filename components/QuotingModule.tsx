@@ -6058,42 +6058,35 @@ const QuotingModule: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* Cuerpo 3 columnas: Bolsillo Izquierdo | Resumen & Regla Automática | Bolsillo Derecho */}
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+                {/* Panel minimalista unificado: Izquierdo | Resumen | Derecho */}
+                <div className="rounded-xl border border-slate-200 bg-white grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-slate-100 overflow-hidden">
                   {/* Lado Izquierdo */}
-                  <div
-                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
-                      ps.leftEnabled
-                        ? "border-sky-300 bg-sky-50/30"
-                        : "border-slate-200 bg-slate-50/60"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
-                      <div>
-                        <div className="text-[10px] font-black uppercase text-slate-800">
-                          Bolsillo Izquierdo
-                        </div>
-                        <div className="text-[9px] font-semibold text-slate-400">
-                          {ps.leftEnabled ? "Embutido en muro (jamba externa)" : "Sin bolsillo (jamba al filo)"}
-                        </div>
-                      </div>
+                  <div className={`p-4 flex flex-col justify-between gap-3.5 transition-colors ${ps.leftEnabled ? "bg-white" : "bg-slate-50/40"}`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                        Bolsillo izq.
+                      </span>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={ps.leftEnabled}
                         onClick={() => updatePocket({ leftEnabled: !ps.leftEnabled })}
-                        className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition-colors ${
-                          ps.leftEnabled
-                            ? "bg-sky-600 text-white"
-                            : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          ps.leftEnabled ? "bg-sky-600" : "bg-slate-200"
                         }`}
                       >
-                        {ps.leftEnabled ? "Activo" : "Inactivo"}
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            ps.leftEnabled ? "translate-x-4.5" : "translate-x-1"
+                          }`}
+                        />
                       </button>
                     </div>
 
-                    <div className={`space-y-2.5 ${!ps.leftEnabled ? "opacity-45 pointer-events-none" : ""}`}>
+                    <div className={`grid grid-cols-2 gap-2.5 items-end transition-opacity ${!ps.leftEnabled ? "opacity-35 pointer-events-none" : ""}`}>
                       <div>
-                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
-                          Solape Muro Izq. (mm)
+                        <label className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                          Solape (mm)
                         </label>
                         <input
                           type="number"
@@ -6105,134 +6098,118 @@ const QuotingModule: React.FC<Props> = ({
                               leftOverlapMm: Math.max(0, parseFloat(e.target.value) || 0),
                             })
                           }
-                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-sky-500"
+                          className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-bold tabular-nums text-slate-800 outline-none focus:bg-white focus:border-sky-500 transition-colors"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
-                          Hojas escondidas izq.
+                        <label className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                          Ocultar
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="grid grid-cols-2 h-8 rounded-lg bg-slate-100 p-0.5">
                           {([1, 2] as const).map((cnt) => (
                             <button
                               key={`l-leaf-${cnt}`}
                               type="button"
                               onClick={() => updatePocket({ leftPocketLeaves: cnt })}
-                              className={`py-1.5 rounded-lg text-[9px] font-black uppercase border transition-colors ${
+                              className={`rounded-md text-[10px] font-bold transition-all ${
                                 (ps.leftPocketLeaves || 1) === cnt
-                                  ? "bg-sky-600 text-white border-sky-600"
-                                  : "bg-white text-slate-600 border-slate-200 hover:border-sky-300"
+                                  ? "bg-white text-sky-700 shadow-xs"
+                                  : "text-slate-500 hover:text-slate-800"
                               }`}
                             >
-                              {cnt} {cnt === 1 ? "HOJA" : "HOJAS"}
+                              {cnt}H
                             </button>
                           ))}
                         </div>
                       </div>
                     </div>
 
-                    <div className="rounded-lg bg-white border border-slate-200/80 px-3 py-1.5 text-[10px] font-bold text-slate-600 flex justify-between">
-                      <span>Ext. bolsillo izq.:</span>
-                      <span className="text-sky-700 font-black">
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10px]">
+                      <span className="text-slate-400 font-medium">Extensión</span>
+                      <span className={`font-bold tabular-nums ${ps.leftEnabled ? "text-sky-700" : "text-slate-300"}`}>
                         +{formatPocketMm(specs.leftPocketWidthMm)} mm
                       </span>
                     </div>
                   </div>
 
-                  {/* Resumen Central & Regla Universal */}
-                  <div className="rounded-xl bg-slate-900 text-white p-4 flex flex-col justify-between gap-3">
-                    <div className="text-center">
-                      <div className="text-[9px] font-black uppercase tracking-widest text-sky-400">
-                        Luz Libre Vano (W)
+                  {/* Resumen Central */}
+                  <div className="p-4 bg-slate-50/60 flex flex-col justify-between gap-2.5">
+                    <div className="flex items-baseline justify-between border-b border-slate-200/70 pb-2">
+                      <div>
+                        <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                          Vano libre (W)
+                        </div>
+                        <div className="text-lg font-black tabular-nums tracking-tight text-slate-900 leading-tight">
+                          {formatPocketMm(vanoW)} <span className="text-[11px] font-semibold text-slate-400">mm</span>
+                        </div>
                       </div>
-                      <div className="text-2xl font-black tracking-tight mt-0.5">
-                        {formatPocketMm(vanoW)} mm
-                      </div>
-                    </div>
-
-                    <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-2.5 space-y-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[9px] font-bold uppercase text-slate-300">
-                          Jamba receta (1 lado):
-                        </span>
-                        <span className="text-xs font-black text-sky-300">
+                      <div className="text-right">
+                        <div className="text-[9px] font-semibold uppercase tracking-wider text-slate-400">
+                          Jamba (1 lado)
+                        </div>
+                        <div className="text-xs font-bold tabular-nums text-slate-700">
                           {formatPocketMm(specs.frameJambMm)} mm
-                        </span>
-                      </div>
-                      <div className="text-[9px] text-slate-400 leading-snug">
-                        Lectura automática ({specs.frameJambMm} mm por lado activo). Ambas jambas se conservan en los extremos del bolsillo.
+                        </div>
                       </div>
                     </div>
 
-                    <div className="space-y-1 text-[10px] bg-slate-800/50 rounded-lg p-2.5 border border-slate-700/70">
-                      <div className="flex justify-between text-slate-300">
-                        <span>Zócalo receta base:</span>
-                        <span className="font-bold">{formatPocketMm(zocaloStandardMm)} mm</span>
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-1 text-[10px] tabular-nums">
+                      <div className="flex justify-between gap-1 text-slate-500">
+                        <span>Zóc. base</span>
+                        <span className="font-semibold text-slate-700">{formatPocketMm(zocaloStandardMm)}</span>
                       </div>
-                      <div className="flex justify-between text-emerald-300">
-                        <span>ΔHoja (recup + solapes) / {specs.numLeaves}:</span>
-                        <span className="font-black">+{formatPocketMm(specs.deltaPerLeafMm)} mm</span>
+                      <div className="flex justify-between gap-1 text-slate-500">
+                        <span>Δ (÷{specs.numLeaves})</span>
+                        <span className="font-bold text-emerald-600">+{formatPocketMm(specs.deltaPerLeafMm)}</span>
                       </div>
-                      <div className="flex justify-between text-white border-t border-slate-700 pt-1 mt-1">
-                        <span className="font-bold">Zócalo / Cabezal Final:</span>
-                        <span className="font-black text-sky-300">
-                          {formatPocketMm(zocaloFinalMm)} mm
-                        </span>
+                      <div className="flex justify-between gap-1 text-slate-500">
+                        <span>Zóc. final</span>
+                        <span className="font-bold text-sky-700">{formatPocketMm(zocaloFinalMm)}</span>
                       </div>
-                      <div className="flex justify-between text-slate-300">
-                        <span>Vidrio hoja ({formatPocketMm(glassStandardW)} + Δ):</span>
-                        <span className="font-bold text-white">{formatPocketMm(glassFinalW)} mm</span>
+                      <div className="flex justify-between gap-1 text-slate-500">
+                        <span>Vidrio</span>
+                        <span className="font-semibold text-slate-700">{formatPocketMm(glassFinalW)}</span>
                       </div>
-                      <div className="flex justify-between text-slate-300">
-                        <span>Ext. total umbral/dintel:</span>
-                        <span className="font-bold text-sky-300">
-                          +{formatPocketMm(specs.totalFrameExtensionMm)} mm
-                        </span>
-                      </div>
-                      <div className="flex justify-between text-white border-t border-slate-700 pt-1 mt-1">
-                        <span className="font-bold">Largo Total Marco:</span>
-                        <span className={`font-black ${specs.exceedsBarLength ? "text-amber-300" : "text-indigo-300"}`}>
-                          {formatPocketMm(specs.frameExtendedW)} mm
-                        </span>
-                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-200/70 text-[10px] tabular-nums">
+                      <span className="text-slate-500 font-medium">
+                        Marco total <span className="text-slate-400">(+{formatPocketMm(specs.totalFrameExtensionMm)})</span>
+                      </span>
+                      <span className={`font-black text-xs ${specs.exceedsBarLength ? "text-amber-600" : "text-slate-900"}`}>
+                        {formatPocketMm(specs.frameExtendedW)} mm
+                      </span>
                     </div>
                   </div>
 
                   {/* Lado Derecho */}
-                  <div
-                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
-                      ps.rightEnabled
-                        ? "border-sky-300 bg-sky-50/30"
-                        : "border-slate-200 bg-slate-50/60"
-                    }`}
-                  >
-                    <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
-                      <div>
-                        <div className="text-[10px] font-black uppercase text-slate-800">
-                          Bolsillo Derecho
-                        </div>
-                        <div className="text-[9px] font-semibold text-slate-400">
-                          {ps.rightEnabled ? "Embutido en muro (jamba externa)" : "Sin bolsillo (jamba al filo)"}
-                        </div>
-                      </div>
+                  <div className={`p-4 flex flex-col justify-between gap-3.5 transition-colors ${ps.rightEnabled ? "bg-white" : "bg-slate-50/40"}`}>
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-700">
+                        Bolsillo der.
+                      </span>
                       <button
                         type="button"
+                        role="switch"
+                        aria-checked={ps.rightEnabled}
                         onClick={() => updatePocket({ rightEnabled: !ps.rightEnabled })}
-                        className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition-colors ${
-                          ps.rightEnabled
-                            ? "bg-sky-600 text-white"
-                            : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          ps.rightEnabled ? "bg-sky-600" : "bg-slate-200"
                         }`}
                       >
-                        {ps.rightEnabled ? "Activo" : "Inactivo"}
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            ps.rightEnabled ? "translate-x-4.5" : "translate-x-1"
+                          }`}
+                        />
                       </button>
                     </div>
 
-                    <div className={`space-y-2.5 ${!ps.rightEnabled ? "opacity-45 pointer-events-none" : ""}`}>
+                    <div className={`grid grid-cols-2 gap-2.5 items-end transition-opacity ${!ps.rightEnabled ? "opacity-35 pointer-events-none" : ""}`}>
                       <div>
-                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
-                          Solape Muro Der. (mm)
+                        <label className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                          Solape (mm)
                         </label>
                         <input
                           type="number"
@@ -6244,36 +6221,36 @@ const QuotingModule: React.FC<Props> = ({
                               rightOverlapMm: Math.max(0, parseFloat(e.target.value) || 0),
                             })
                           }
-                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-sky-500"
+                          className="w-full h-8 px-2.5 rounded-lg border border-slate-200 bg-slate-50/60 text-xs font-bold tabular-nums text-slate-800 outline-none focus:bg-white focus:border-sky-500 transition-colors"
                         />
                       </div>
 
                       <div>
-                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
-                          Hojas escondidas der.
+                        <label className="block text-[9px] font-semibold uppercase tracking-wider text-slate-400 mb-1">
+                          Ocultar
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="grid grid-cols-2 h-8 rounded-lg bg-slate-100 p-0.5">
                           {([1, 2] as const).map((cnt) => (
                             <button
                               key={`r-leaf-${cnt}`}
                               type="button"
                               onClick={() => updatePocket({ rightPocketLeaves: cnt })}
-                              className={`py-1.5 rounded-lg text-[9px] font-black uppercase border transition-colors ${
+                              className={`rounded-md text-[10px] font-bold transition-all ${
                                 (ps.rightPocketLeaves || 1) === cnt
-                                  ? "bg-sky-600 text-white border-sky-600"
-                                  : "bg-white text-slate-600 border-slate-200 hover:border-sky-300"
+                                  ? "bg-white text-sky-700 shadow-xs"
+                                  : "text-slate-500 hover:text-slate-800"
                               }`}
                             >
-                              {cnt} {cnt === 1 ? "HOJA" : "HOJAS"}
+                              {cnt}H
                             </button>
                           ))}
                         </div>
                       </div>
                     </div>
 
-                    <div className="rounded-lg bg-white border border-slate-200/80 px-3 py-1.5 text-[10px] font-bold text-slate-600 flex justify-between">
-                      <span>Ext. bolsillo der.:</span>
-                      <span className="text-sky-700 font-black">
+                    <div className="flex items-center justify-between pt-2 border-t border-slate-100 text-[10px]">
+                      <span className="text-slate-400 font-medium">Extensión</span>
+                      <span className={`font-bold tabular-nums ${ps.rightEnabled ? "text-sky-700" : "text-slate-300"}`}>
                         +{formatPocketMm(specs.rightPocketWidthMm)} mm
                       </span>
                     </div>
