@@ -359,11 +359,24 @@ export const saveBulkData = async (
     const recetasFormateadas = recipes.map((r: any, idx: number) => {
       const refId = String(r.id || r.master_ref || `rec-${r.name || idx}-${idx}`);
       const recipePayload = r.data && !r.profiles ? r.data : { ...r, id: r.id || refId };
+      const rawJamba =
+        r.jamba_1_lado_mm ??
+        r.jamba1LadoMm ??
+        recipePayload?.jamba_1_lado_mm ??
+        recipePayload?.jamba1LadoMm ??
+        0;
+      const parsedJamba = toNum(rawJamba, 0);
+      const jambaCol = Number.isFinite(parsedJamba) && parsedJamba >= 0 ? parsedJamba : 0;
       return {
         user_id: userId,
         master_ref: refId,
         name: String(r.name || recipePayload?.name || "Sin nombre"),
-        data: recipePayload,
+        jamba_1_lado_mm: jambaCol,
+        data: {
+          ...recipePayload,
+          jamba_1_lado_mm: jambaCol,
+          jamba1LadoMm: jambaCol,
+        },
       };
     });
     tasks.push(syncTable("recetas_usuario", recetasFormateadas));
@@ -459,11 +472,18 @@ export const pullUpdatesFromMaster = async (userId: string) => {
         .filter((m) => !existingRefs.has(m.id))
         .map((m) => {
           if (t.master === "maestro_recetas") {
+            const rawJamba =
+              m.jamba_1_lado_mm ?? m.data?.jamba_1_lado_mm ?? m.data?.jamba1LadoMm ?? 0;
+            const parsedJamba = toNum(rawJamba, 0);
+            const jambaCol =
+              Number.isFinite(parsedJamba) && parsedJamba >= 0 ? parsedJamba : 0;
+            const baseData = m.data || {};
             return {
               user_id: userId,
               master_ref: m.id,
               name: m.name || "Sin nombre",
-              data: m.data || {},
+              jamba_1_lado_mm: jambaCol,
+              data: { ...baseData, jamba_1_lado_mm: jambaCol, jamba1LadoMm: jambaCol },
             };
           }
           if (t.master === "maestro_tratamientos") {

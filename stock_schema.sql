@@ -87,7 +87,11 @@ ALTER TABLE public.ventas_mostrador
   ADD COLUMN IF NOT EXISTS restock_returned_items boolean NOT NULL DEFAULT true,
   ADD COLUMN IF NOT EXISTS client_id text,
   ADD COLUMN IF NOT EXISTS delivery_status text NOT NULL DEFAULT 'entregado',
-  ADD COLUMN IF NOT EXISTS deliveries jsonb NOT NULL DEFAULT '[]'::jsonb;
+  ADD COLUMN IF NOT EXISTS deliveries jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS payment_method text NOT NULL DEFAULT 'efectivo',
+  ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'pagado',
+  ADD COLUMN IF NOT EXISTS paid_amount numeric NOT NULL DEFAULT 0,
+  ADD COLUMN IF NOT EXISTS payments jsonb NOT NULL DEFAULT '[]'::jsonb;
 
 CREATE INDEX IF NOT EXISTS idx_ventas_mostrador_user_date ON public.ventas_mostrador(user_id, created_at DESC);
 

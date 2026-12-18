@@ -24,8 +24,24 @@ import {
   getAssembledMosquiteroMeshDimensions,
   formatCompositeName,
   isInclinedGlassModule,
+  resolvePocketSlidingSpecs,
+  createPocketJambQtyResolver,
+  evaluatePocketProfileCut,
+  resolvePocketProfileDefinition,
+  resolvePocketAccessoryBaseWidth,
+  roundPocketMm,
+  formatPocketMm,
 } from "./calculator";
 import { resolveSelectedTapajuntasProfile } from "./tapajuntasHelper";
+import {
+  computeSaleDeliveryStatus,
+  computeSalePaymentStatus,
+  getPaymentMethodLabel,
+  getSaleItemDeliveredQty,
+  getSaleItemPendingQty,
+  getSalePaidAmount,
+  getSalePendingBalance,
+} from "./stockService";
 
 const getModuleDimsInItem = (
   item: QuoteItem,
@@ -156,9 +172,24 @@ export const getModuleGlassPanes = (
     : modH - (recipe.glassDeductionH || 0);
   const visualType = (recipe.visualType || "").toLowerCase();
 
+  const pocketSpecs = resolvePocketSlidingSpecs(
+    recipe,
+    modW,
+    modH,
+    mod.pocketSliding,
+    aluminum,
+    (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+  );
+
   let numLeaves = recipe.leaves || 1;
   if (!recipe.leaves) {
     if (
+      visualType.includes("sliding_6") ||
+      visualType.includes("corrediza_6") ||
+      visualType.includes("6h")
+    )
+      numLeaves = 6;
+    else if (
       visualType.includes("sliding_3") ||
       visualType.includes("corrediza_3") ||
       visualType.includes("triple") ||
@@ -243,7 +274,7 @@ export const getModuleGlassPanes = (
     }
     // ---- FIN LÓGICA ESPECIAL PIEL DE VIDRIO ----
 
-    const gW = evaluateFormula(getFormulaW(), lw, adjustedH);
+    const gW = roundPocketMm(evaluateFormula(getFormulaW(), lw, adjustedH) + pocketSpecs.deltaPerLeafMm);
     const gH = evaluateFormula(getFormulaH(), adjustedW, adjustedH);
 
     const leafPanes: { w: number; h: number; isBlind: boolean }[] = [];
@@ -542,6 +573,15 @@ export const generateBarOptimizationPDF = (
 
       const usedGlazingBeadIds = new Set<string>();
       const filteredProfiles1 = filterDVHProfiles(recipe.profiles || [], mod.isDVH, effectiveCameraId, dvhInputs, aluminum) as any[];
+      const pocketSpecs1 = resolvePocketSlidingSpecs(
+        recipe,
+        modW,
+        modH,
+        mod.pocketSliding,
+        aluminum,
+        (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      const resolvePocketQty1 = createPocketJambQtyResolver(pocketSpecs1);
 
       let totalPlainHorizontalMarcoQty = 0;
       filteredProfiles1.filter((rp) => {
@@ -583,7 +623,13 @@ export const generateBarOptimizationPDF = (
       }).forEach((rp) => {
         if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A"))) return;
 
-        let pDef = aluminum.find((a) => a.id === rp.profileId);
+        let pDef = resolvePocketProfileDefinition(
+          rp,
+          pocketSpecs1,
+          recipe,
+          aluminum,
+          (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+        );
         
         // ---- PIEL DE VIDRIO OVERRIDE EN CORTE ----
         if (recipe.type === "Piel de Vidrio" && pDef) {
@@ -910,10 +956,11 @@ export const generateBarOptimizationPDF = (
               }
             });
           } else {
-            const cutLen = evaluateFormula(rp.formula, modW, modH);
-            if (cutLen > 0) {
+            const cutLen = evaluatePocketProfileCut(rp, pocketSpecs1, modH);
+            const finalQty = resolvePocketQty1(rp, rp.quantity);
+            if (cutLen > 0 && finalQty > 0) {
               const list = cutsByProfile.get(pDef.id) || [];
-              for (let k = 0; k < rp.quantity * item.quantity; k++) {
+              for (let k = 0; k < finalQty * item.quantity; k++) {
                 list.push({
                   len: cutLen,
                   type: recipe.type,
@@ -1060,7 +1107,9 @@ export const generateBarOptimizationPDF = (
           const trProf = aluminum.find((p) => p.id === (activeTransomId || t.profileId));
           if (trProf) {
             let f = t.formula || recipeTransomFormula;
-            let cutLen = evaluateFormula(f, modW, modH);
+            let cutLen =
+              evaluateFormula(f, modW, modH) +
+              (f.toUpperCase().includes("W") ? pocketSpecs1.deltaPerLeafMm : 0);
             let qty = recipeTransomQty;
             
             if (recipe.type === "Piel de Vidrio") {
@@ -1540,91 +1589,329 @@ export const generateBarOptimizationPDF = (
     const isCam = isCameraProfile(profile);
     const barLenMm =
       profile.barLength > 100 ? profile.barLength : profile.barLength * 1000;
+    const discW = Number(config.discWidth || 0);
+
+    type OptCut = (typeof cuts)[number] & {
+      isFullBarSegment?: boolean;
+      isContinuityRemainder?: boolean;
+      partIndex?: number;
+      partTotal?: number;
+      originalLen?: number;
+      prevBar?: number;
+      nextBar?: number;
+      nextLen?: number;
+      contTag?: string;
+    };
+
     cuts.sort((a, b) => b.len - a.len);
-    const bins: (typeof cuts)[] = [[]];
+
+    const hasOversizeCut = cuts.some((c) => c.len > barLenMm);
+    const maxCutInProfile = cuts.reduce((mx, c) => Math.max(mx, c.len), 0);
+
+    // 1. Separar cortes que superan el largo de barra en tramos completos + remanente de continuidad
+    const fullBarBins: OptCut[][] = [];
+    const packableCuts: OptCut[] = [];
+    const segmentChains: OptCut[][] = [];
+
     cuts.forEach((cut) => {
+      if (cut.len > barLenMm) {
+        const partTotal = Math.ceil(cut.len / barLenMm);
+        const chain: OptCut[] = [];
+        let remaining = roundPocketMm(cut.len);
+
+        for (let partIdx = 1; partIdx <= partTotal; partIdx++) {
+          const isFirst = partIdx === 1;
+          const isLast = partIdx === partTotal;
+          const segLen = isLast ? roundPocketMm(remaining) : barLenMm;
+          remaining = roundPocketMm(remaining - segLen);
+
+          const seg: OptCut = {
+            ...cut,
+            len: segLen,
+            cutStart: isFirst ? cut.cutStart : "90",
+            cutEnd: isLast ? cut.cutEnd : "90",
+            isFullBarSegment: !isLast,
+            isContinuityRemainder: isLast && partTotal > 1,
+            partIndex: partIdx,
+            partTotal,
+            originalLen: roundPocketMm(cut.len),
+          };
+          chain.push(seg);
+          if (!isLast) {
+            fullBarBins.push([seg]);
+          } else {
+            packableCuts.push(seg);
+          }
+        }
+        segmentChains.push(chain);
+      } else {
+        packableCuts.push({ ...cut });
+      }
+    });
+
+    // 2. Empaquetar cortes normales y remanentes de continuidad en las barras restantes
+    packableCuts.sort((a, b) => {
+      if (b.len !== a.len) return b.len - a.len;
+      return (a.prevBar || 0) - (b.prevBar || 0);
+    });
+
+    const packedBins: OptCut[][] = [];
+    packableCuts.forEach((cut) => {
       let placed = false;
-      for (let i = 0; i < bins.length; i++) {
-        const used = bins[i].reduce(
-          (acc, c) => acc + c.len + config.discWidth,
-          0,
-        );
-        if (used + cut.len + config.discWidth <= barLenMm) {
-          bins[i].push(cut);
+      for (let i = 0; i < packedBins.length; i++) {
+        const used = packedBins[i].reduce((acc, c) => acc + c.len + discW, 0);
+        const needed = packedBins[i].length === 0 ? cut.len : cut.len + discW;
+        if (used + needed <= barLenMm) {
+          packedBins[i].push(cut);
           placed = true;
           break;
         }
       }
-      if (!placed) bins.push([cut]);
+      if (!placed) packedBins.push([cut]);
     });
+
+    const bins: OptCut[][] = [...fullBarBins, ...packedBins];
+
+    // 3. Resolver referencias cruzadas de barra origen/destino para cada cadena de continuidad
+    const segToBarNum = new Map<OptCut, number>();
+    bins.forEach((bin, idx) => {
+      bin.forEach((seg) => segToBarNum.set(seg, idx + 1));
+    });
+
+    segmentChains.forEach((chain) => {
+      for (let i = 0; i < chain.length; i++) {
+        const cur = chain[i];
+        if (i > 0) {
+          cur.prevBar = segToBarNum.get(chain[i - 1]);
+        }
+        if (i < chain.length - 1) {
+          cur.nextBar = segToBarNum.get(chain[i + 1]);
+          cur.nextLen = chain[i + 1].len;
+        }
+      }
+    });
+
+    // Asignar etiqueta corta secuencial (C1, C2...) a cada remanente de continuidad
+    let contCounter = 0;
+    bins.forEach((bin) => {
+      bin.forEach((seg) => {
+        if (seg.isContinuityRemainder) {
+          contCounter += 1;
+          seg.contTag = `C${contCounter}`;
+        }
+      });
+    });
+
     if (y > 165) {
       doc.addPage();
       y = 30;
     }
-    doc.setFillColor(241, 245, 249);
+    doc.setFillColor(
+      hasOversizeCut ? 254 : 241,
+      hasOversizeCut ? 243 : 245,
+      hasOversizeCut ? 199 : 249,
+    );
     doc.rect(10, y - 5, pageWidth - 20, 8, "F");
-    doc.setTextColor(30, 41, 59);
+    doc.setTextColor(
+      hasOversizeCut ? 146 : 30,
+      hasOversizeCut ? 64 : 41,
+      hasOversizeCut ? 14 : 59,
+    );
     doc.setFontSize(9);
     doc.setFont("helvetica", "bold");
-    const barLenM = profile.barLength > 100 ? profile.barLength / 1000 : profile.barLength;
+    const barLenM =
+      profile.barLength > 100 ? profile.barLength / 1000 : profile.barLength;
     doc.text(
-      `PERFIL: ${profile.code} - ${profile.detail} (Largo Barra: ${barLenM}m) | BARRAS REQUERIDAS: ${bins.length}`,
+      `PERFIL: ${profile.code} - ${profile.detail} (Largo Barra: ${barLenM}m) | BARRAS REQUERIDAS: ${bins.length}${hasOversizeCut ? ` | ALERTA CORTE (${formatPocketMm(maxCutInProfile)} mm > ${barLenMm} mm)` : ""}`,
       15,
       y + 1,
     );
-    y += 18;
+    if (hasOversizeCut) {
+      y += 9;
+      doc.setFontSize(7.5);
+      doc.setTextColor(180, 83, 9);
+      doc.text(
+        `ATENCION TALLER: Largo (${formatPocketMm(maxCutInProfile)} mm) supera barra estandar de ${barLenMm} mm — Tramos divididos con continuidad marcada para acople/empalme.`,
+        15,
+        y,
+      );
+      y += 10;
+    } else {
+      y += 18;
+    }
+
     bins.forEach((bin, bIdx) => {
-      if (y > 185) {
+      const binContinuities = bin.filter((c) => c.isContinuityRemainder);
+      const needsContSummary = binContinuities.length > 0;
+      const maxPageY = needsContSummary ? 176 : 185;
+      if (y > maxPageY) {
         doc.addPage();
         y = 30;
       }
+
       const barW = pageWidth - 70;
       const barH = 8;
       doc.setDrawColor(200);
       doc.setFillColor(248, 250, 252);
       doc.rect(15, y, barW, barH, "FD");
+
       let curX = 15;
+      const isSingleFullBar = bin.length === 1 && Boolean(bin[0].isFullBarSegment);
+
       bin.forEach((cut) => {
-        const pieceW = (cut.len / barLenMm) * barW;
-        if (isCam) {
-          // Color amarillonaranja (Yellow-Orange, e.g., RGB 245, 158, 11)
+        const rawPieceW = (cut.len / barLenMm) * barW;
+        const pieceW = Math.min(rawPieceW, Math.max(0, 15 + barW - curX));
+        const isFullSeg = Boolean(cut.isFullBarSegment);
+        const isContRem = Boolean(cut.isContinuityRemainder);
+
+        if (isFullSeg) {
+          doc.setFillColor(217, 119, 6);
+        } else if (isContRem) {
+          doc.setFillColor(245, 158, 11);
+        } else if (isCam) {
           doc.setFillColor(245, 158, 11);
         } else {
           doc.setFillColor(100, 149, 237);
         }
-        doc.setDrawColor(255);
-        doc.setLineWidth(0.3);
-        drawGeometricPiece(
-          doc,
-          curX,
-          y,
-          pieceW,
-          barH,
-          cut.cutStart,
-          cut.cutEnd,
-        );
-        doc.setTextColor(0);
-        if (pieceW > 2) {
-          doc.setFontSize(9);
-          doc.setFont("helvetica", "bold");
-          doc.text(`${Math.round(cut.len)}`, curX + pieceW / 2, y - 1, {
-            align: "center",
-          });
-          doc.setFontSize(7);
-          doc.text(cut.label, curX + pieceW / 2, y + barH + 4, {
-            align: "center",
-          });
+
+        if (pieceW > 0) {
+          if (cut.cutStart === "90" && cut.cutEnd === "90") {
+            doc.rect(curX, y, pieceW, barH, "F");
+          } else {
+            drawGeometricPiece(
+              doc,
+              curX,
+              y,
+              pieceW,
+              barH,
+              cut.cutStart,
+              cut.cutEnd,
+            );
+          }
+
+          if (isContRem) {
+            // Trama diagonal exacta (x + y = c) y borde punteado ámbar oscuro para identificar continuidad
+            doc.setDrawColor(146, 64, 14);
+            doc.setLineWidth(0.25);
+            const stripeStep = 2.6;
+            for (let c = stripeStep; c < pieceW + barH; c += stripeStep) {
+              const lx1 = Math.max(0, c - barH);
+              const ly1 = c - lx1;
+              const lx2 = Math.min(pieceW, c);
+              const ly2 = c - lx2;
+              if (lx2 > lx1) {
+                doc.line(curX + lx1, y + ly1, curX + lx2, y + ly2);
+              }
+            }
+            if (cut.cutStart === "90" && cut.cutEnd === "90") {
+              doc.setLineDashPattern([1.2, 0.8], 0);
+              doc.setLineWidth(0.45);
+              doc.rect(curX, y, pieceW, barH, "S");
+              doc.setLineDashPattern([], 0);
+            }
+          } else {
+            doc.setDrawColor(255);
+            doc.setLineWidth(0.3);
+            if (isFullSeg) {
+              doc.setDrawColor(180, 83, 9);
+              doc.rect(curX, y, pieceW, barH, "S");
+            }
+          }
         }
-        curX += pieceW + (config.discWidth / barLenMm) * barW;
+
+        const isHighlighted = isFullSeg || isContRem;
+        doc.setTextColor(
+          isHighlighted ? 146 : 0,
+          isHighlighted ? 64 : 0,
+          isHighlighted ? 14 : 0,
+        );
+
+        if (pieceW > 2) {
+          if (isFullSeg) {
+            doc.setFontSize(8.5);
+            doc.setFont("helvetica", "bold");
+            const topText = `${formatPocketMm(cut.len)} (${cut.partIndex}/${cut.partTotal} de ${formatPocketMm(cut.originalLen || cut.len)})`;
+            doc.text(topText, curX + pieceW / 2, y - 1.2, { align: "center" });
+            doc.setFontSize(7);
+            const bottomText = cut.nextBar
+              ? `${cut.label} · CONT. -> B#${cut.nextBar}`
+              : cut.label;
+            doc.text(bottomText, curX + pieceW / 2, y + barH + 4, {
+              align: "center",
+            });
+          } else if (isContRem) {
+            doc.setFontSize(pieceW >= 12 ? 8 : 6.5);
+            doc.setFont("helvetica", "bold");
+            doc.text(`${formatPocketMm(cut.len)}`, curX + pieceW / 2, y - 1.2, {
+              align: "center",
+            });
+            doc.setFontSize(pieceW >= 16 ? 6.2 : 5.6);
+            const shortLabel =
+              pieceW >= 15
+                ? `CONT. B#${cut.prevBar ?? "?"}`
+                : cut.contTag || `B#${cut.prevBar ?? "?"}`;
+            doc.text(shortLabel, curX + pieceW / 2, y + barH + 3.8, {
+              align: "center",
+            });
+          } else {
+            doc.setFontSize(9);
+            doc.setFont("helvetica", "bold");
+            doc.text(`${formatPocketMm(cut.len)}`, curX + pieceW / 2, y - 1, {
+              align: "center",
+            });
+            doc.setFontSize(7);
+            doc.text(cut.label, curX + pieceW / 2, y + barH + 4, {
+              align: "center",
+            });
+          }
+        }
+        curX += pieceW + (discW / barLenMm) * barW;
       });
-      const totalUsed = bin.reduce((a, b) => a + b.len + config.discWidth, 0);
-      const scrap = barLenMm - totalUsed;
+
+      const totalUsed = isSingleFullBar
+        ? barLenMm
+        : bin.reduce((a, b) => a + b.len + discW, 0);
+      const scrap = Math.max(0, barLenMm - totalUsed);
+
       doc.setFontSize(8);
       doc.setFont("helvetica", "bold");
-      doc.setTextColor(100);
+      doc.setTextColor(
+        isSingleFullBar ? 180 : 100,
+        isSingleFullBar ? 83 : 100,
+        isSingleFullBar ? 9 : 100,
+      );
       doc.text(`B#${bIdx + 1}`, 8, y + 5);
-      doc.text(`SCRAP: ${Math.round(scrap)} mm`, 15 + barW + 5, y + 5);
-      y += 24;
+
+      if (isSingleFullBar && bin[0].nextBar) {
+        const seg = bin[0];
+        doc.text(
+          `CONT. +${formatPocketMm(seg.nextLen || 0)} mm -> B#${seg.nextBar}`,
+          15 + barW + 5,
+          y + 5,
+        );
+      } else {
+        doc.text(
+          `SCRAP: ${formatPocketMm(roundPocketMm(scrap))} mm`,
+          15 + barW + 5,
+          y + 5,
+        );
+      }
+
+      if (needsContSummary) {
+        const summaryParts = binContinuities.map(
+          (c) =>
+            `${c.contTag ? `${c.contTag}: ` : ""}Cont. B#${c.prevBar ?? "?"} (+${formatPocketMm(c.len)} mm · ${c.label} ${c.partIndex}/${c.partTotal} de ${formatPocketMm(c.originalLen || c.len)} mm)`,
+        );
+        doc.setFontSize(6.8);
+        doc.setFont("helvetica", "bold");
+        doc.setTextColor(146, 64, 14);
+        const summaryLine = `CONTINUIDAD: ${summaryParts.join("  |  ")}`;
+        const wrapped = doc.splitTextToSize(summaryLine, barW);
+        doc.text(wrapped, 15, y + barH + 8.5);
+        y += 23 + (wrapped.length - 1) * 3.5;
+      } else {
+        y += 24;
+      }
     });
     y += 10;
   });
@@ -1781,6 +2068,15 @@ export const generateMaterialsOrderPDF = (
 
       const usedGlazingBeadIds = new Set<string>();
       const filteredProfiles2 = filterDVHProfiles(recipe.profiles || [], mod.isDVH, effectiveCameraId, dvhInputs, aluminum) as any[];
+      const pocketSpecs2 = resolvePocketSlidingSpecs(
+        recipe,
+        modW,
+        modH,
+        mod.pocketSliding,
+        aluminum,
+        (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      const resolvePocketQty2 = createPocketJambQtyResolver(pocketSpecs2);
 
       let totalPlainHorizontalMarcoQty = 0;
       filteredProfiles2.filter((rp) => {
@@ -1823,7 +2119,13 @@ export const generateMaterialsOrderPDF = (
         if (rp.alternative && rp.alternative !== (mod.leafAlternative || (mod.isDVH ? "B" : "A")))
           return;
         const role = rp.role?.toLowerCase() || "";
-        let p = aluminum.find((a) => a.id === rp.profileId);
+        let p = resolvePocketProfileDefinition(
+          rp,
+          pocketSpecs2,
+          recipe,
+          aluminum,
+          (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+        );
 
         // Lógica de Contravidrio Dinámico
         if (
@@ -1962,8 +2264,9 @@ export const generateMaterialsOrderPDF = (
             if (cutLen > 0) totalMm += (cutLen + config.discWidth) * rp.quantity * item.quantity;
           }
         } else {
-          const len = evaluateFormula(rp.formula, modW, modH);
-          totalMm = (len + config.discWidth) * rp.quantity * item.quantity;
+          const len = evaluatePocketProfileCut(rp, pocketSpecs2, modH);
+          const finalQty = resolvePocketQty2(rp, rp.quantity);
+          totalMm = finalQty > 0 && len > 0 ? (len + config.discWidth) * finalQty * item.quantity : 0;
         }
 
         if (totalMm > 0) {
@@ -1995,7 +2298,9 @@ export const generateMaterialsOrderPDF = (
           const trProf = aluminum.find((p) => p.id === (activeTransomId || t.profileId));
           if (trProf) {
             const f = t.formula || recipeTransomFormula;
-            const cutLen = evaluateFormula(f, modW, modH);
+            const cutLen =
+              evaluateFormula(f, modW, modH) +
+              (f.toUpperCase().includes("W") ? pocketSpecs2.deltaPerLeafMm : 0);
             const totalMm =
               (cutLen + config.discWidth) * recipeTransomQty * item.quantity;
             const key = `${trProf.id}_${item.colorId || "default"}`;
@@ -2795,10 +3100,85 @@ export const generateMaterialsOrderPDF = (
     string,
     { code: string; detail: string; qty: number; isLinear: boolean }
   >();
-  quote.items.forEach((item) => {
+  const pocketMaterialNotes: string[] = [];
+  quote.items.forEach((item, itemIdx) => {
+    const { isManualDim, colRatios, rowRatios, couplingDeduction } =
+      item.composition;
+    const cProfile = item.couplingProfileId
+      ? aluminum.find((p) => p.id === item.couplingProfileId)
+      : null;
+    const realDeduction = Number(cProfile?.thickness ?? couplingDeduction ?? 0);
+    const validModules = item.composition.modules.filter(
+      (m) => m && typeof m.x === "number" && typeof m.y === "number",
+    );
+    const minX = validModules.length ? Math.min(...validModules.map((m) => m.x)) : 0;
+    const minY = validModules.length ? Math.min(...validModules.map((m) => m.y)) : 0;
+    const maxX = validModules.length ? Math.max(...validModules.map((m) => m.x)) : 0;
+    const maxY = validModules.length ? Math.max(...validModules.map((m) => m.y)) : 0;
+
     item.composition.modules.forEach((mod) => {
       const recipe = recipes.find((r) => r.id === mod.recipeId);
       if (!recipe) return;
+      const { modW, modH } = calculateModuleDimensions(
+        mod,
+        colRatios,
+        rowRatios,
+        minX,
+        maxX,
+        minY,
+        maxY,
+        realDeduction,
+        isManualDim,
+      );
+      const pocketSpecsAcc = resolvePocketSlidingSpecs(
+        recipe,
+        modW,
+        modH,
+        mod.pocketSliding,
+        aluminum,
+        (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      if (pocketSpecsAcc.active) {
+        const sidesCount = (pocketSpecsAcc.leftEnabled ? 1 : 0) + (pocketSpecsAcc.rightEnabled ? 1 : 0);
+        const topesExist = accSummary.get("POCKET_TOPES_STD") || {
+          code: "PKT-TOPE",
+          detail: "Tope de goma para bolsillo corredizo (2 por lado activo)",
+          qty: 0,
+          isLinear: false,
+        };
+        topesExist.qty += sidesCount * 2 * item.quantity;
+        accSummary.set("POCKET_TOPES_STD", topesExist);
+
+        // Felpa adicional en guías de bolsillo si no hay accesorio explícito de marco en la receta
+        const hasFrameFelpaInRecipe = (recipe.accessories || []).some((ra) => {
+          const a = accessories.find((x) => x.id === ra.accessoryId || x.code === ra.accessoryId);
+          const d = `${a?.detail || ""} ${a?.code || ""}`.toLowerCase();
+          return d.includes("felpa") && (d.includes("marco") || d.includes("riel"));
+        });
+        if (!hasFrameFelpaInRecipe && pocketSpecsAcc.totalFrameExtensionMm > 0) {
+          const felpaExist = accSummary.get("POCKET_FELPA_EXT") || {
+            code: "PKT-FELPA",
+            detail: "Felpa adicional por extensión de guías en bolsillo (2 canales)",
+            qty: 0,
+            isLinear: true,
+          };
+          felpaExist.qty += (pocketSpecsAcc.totalFrameExtensionMm / 1000) * 2 * item.quantity;
+          accSummary.set("POCKET_FELPA_EXT", felpaExist);
+        }
+
+        const posLabel = item.itemCode || `POS#${itemIdx + 1}`;
+        const extSummary = [
+          pocketSpecsAcc.leftEnabled ? `Ext. Izq +${formatPocketMm(pocketSpecsAcc.leftPocketWidthMm)} mm (S=${formatPocketMm(pocketSpecsAcc.leftOverlapMm)})` : null,
+          pocketSpecsAcc.rightEnabled ? `Ext. Der +${formatPocketMm(pocketSpecsAcc.rightPocketWidthMm)} mm (S=${formatPocketMm(pocketSpecsAcc.rightOverlapMm)})` : null,
+        ].filter(Boolean).join(" | ");
+        const barWarn = pocketSpecsAcc.exceedsBarLength
+          ? ` | ALERTA: Umbral/Dintel (${formatPocketMm(pocketSpecsAcc.maxFrameCutMm)} mm) > barra ${pocketSpecsAcc.standardBarLengthMm} mm (prever acople/corte especial)`
+          : "";
+        pocketMaterialNotes.push(
+          `${posLabel}: Vano W=${formatPocketMm(modW)} mm | Marco Total=${formatPocketMm(pocketSpecsAcc.frameExtendedW)} mm | ${extSummary}${barWarn}`,
+        );
+      }
+
       const { accessories: dvhAccs } = getDVHExtras(recipes, mod.isDVH || false, dvhInputs, accessories, aluminum);
       let activeAccs =
         mod.overriddenAccessories && mod.overriddenAccessories.length > 0
@@ -2891,27 +3271,61 @@ export const generateMaterialsOrderPDF = (
           isLinear: ra.isLinear || false,
           isSal: isSal,
         };
+        const accDetailLower = `${acc.detail || ""} ${acc.code || ""}`.toLowerCase();
+        const isFrameLevelLinear =
+          pocketSpecsAcc.active &&
+          Boolean(ra.formula?.toUpperCase().includes("W")) &&
+          (accDetailLower.includes("marco") ||
+            accDetailLower.includes("riel") ||
+            accDetailLower.includes("dintel") ||
+            accDetailLower.includes("umbral") ||
+            accDetailLower.includes("guia") ||
+            accDetailLower.includes("guía"));
+
         if (!isSpecialDVHAcc && ra.isLinear && ra.formula) {
-           const panes = getModuleGlassPanes(item, mod, recipe, aluminum);
-           panes.forEach((pane) => {
-             const lengthMm = evaluateFormula(
+           if (isFrameLevelLinear) {
+             const frameBaseW = resolvePocketAccessoryBaseWidth(
+               accDetailLower,
                ra.formula,
-               pane.w || 1000,
-               pane.h || 1000,
+               modW,
+               pocketSpecsAcc,
              );
+             const lengthMm = evaluateFormula(ra.formula, frameBaseW, modH || 1000);
              existing.qty += (lengthMm / 1000) * calculatedQty * item.quantity;
-           });
+           } else {
+             const panes = getModuleGlassPanes(item, mod, recipe, aluminum);
+             panes.forEach((pane) => {
+               const lengthMm = evaluateFormula(
+                 ra.formula,
+                 pane.w || 1000,
+                 pane.h || 1000,
+               );
+               existing.qty += (lengthMm / 1000) * calculatedQty * item.quantity;
+             });
+           }
         } else if (!isSpecialDVHAcc && ra.isSpaced && ra.spacingMm && ra.formula) {
-           const panes = getModuleGlassPanes(item, mod, recipe, aluminum);
-           panes.forEach((pane) => {
-             const lengthMm = evaluateFormula(
+           if (isFrameLevelLinear) {
+             const frameBaseW = resolvePocketAccessoryBaseWidth(
+               accDetailLower,
                ra.formula,
-               pane.w || 1000,
-               pane.h || 1000,
+               modW,
+               pocketSpecsAcc,
              );
+             const lengthMm = evaluateFormula(ra.formula, frameBaseW, modH || 1000);
              const count = Math.ceil(lengthMm / ra.spacingMm);
              existing.qty += count * (calculatedQty === 0 ? 1 : calculatedQty) * item.quantity;
-           });
+           } else {
+             const panes = getModuleGlassPanes(item, mod, recipe, aluminum);
+             panes.forEach((pane) => {
+               const lengthMm = evaluateFormula(
+                 ra.formula,
+                 pane.w || 1000,
+                 pane.h || 1000,
+               );
+               const count = Math.ceil(lengthMm / ra.spacingMm);
+               existing.qty += count * (calculatedQty === 0 ? 1 : calculatedQty) * item.quantity;
+             });
+           }
         } else {
            existing.qty += calculatedQty * item.quantity;
         }
@@ -3025,6 +3439,30 @@ export const generateMaterialsOrderPDF = (
     headStyles: { fillColor: [100, 116, 139] },
     styles: { fontSize: 8 },
   });
+  if (pocketMaterialNotes.length > 0) {
+    let noteY = (doc as any).lastAutoTable.finalY + 10;
+    if (noteY > 255) {
+      doc.addPage();
+      noteY = 20;
+    }
+    doc.setFillColor(240, 249, 255);
+    doc.setDrawColor(14, 165, 233);
+    const allLines = [
+      ...pocketMaterialNotes,
+      "NOTA OBLIGATORIA OBRA/TALLER: Prever tapajuntas desmontable en dintel para mantenimiento y regulacion de carros en sistemas embutidos en bolsillo.",
+    ];
+    const wrappedLines = allLines.flatMap((l) => doc.splitTextToSize(l, pageWidth - 36));
+    const boxH = 12 + wrappedLines.length * 4.5;
+    doc.rect(15, noteY, pageWidth - 30, boxH, "FD");
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(9);
+    doc.setTextColor(3, 105, 161);
+    doc.text("ESPECIFICACIONES TÉCNICAS - CORREDIZAS EN BOLSILLO (POCKET)", 19, noteY + 6);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(30, 41, 59);
+    doc.text(wrappedLines, 19, noteY + 11.5);
+  }
   doc.save(`Pedido_Consolidado_${quote.clientName}.pdf`);
 };
 
@@ -3687,6 +4125,7 @@ export const generateAssemblyOrderPDF = (
       } catch (e) {}
     }
     const profileCuts: any[] = [];
+    const pocketWorkshopNotes: string[] = [];
     validModules.forEach((mod) => {
       const modIdx = validModules.indexOf(mod);
       const modLabel = getModuleLabel(item.itemCode || `POS#${idx + 1}`, isSet, modIdx);
@@ -3786,6 +4225,15 @@ export const generateAssemblyOrderPDF = (
       const beadStyle = item.glazingBeadStyle || "Recto";
 
       const filteredProfiles3 = filterDVHProfiles(recipe.profiles || [], mod.isDVH, effectiveCameraId, dvhInputs, aluminum) as any[];
+      const pocketSpecs3 = resolvePocketSlidingSpecs(
+        recipe,
+        modW,
+        modH,
+        mod.pocketSliding,
+        aluminum,
+        (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      const resolvePocketQty3 = createPocketJambQtyResolver(pocketSpecs3);
 
       let totalPlainHorizontalMarcoQty = 0;
       filteredProfiles3.filter((rp) => {
@@ -3830,7 +4278,13 @@ export const generateAssemblyOrderPDF = (
           return;
         const role = rp.role?.toLowerCase() || "";
         if (role === "travesaño") return;
-        let pRaw = aluminum.find((a) => a.id === rp.profileId);
+        let pRaw = resolvePocketProfileDefinition(
+          rp,
+          pocketSpecs3,
+          recipe,
+          aluminum,
+          (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+        );
         let p = pRaw ? { ...pRaw, detail: isSet ? `${pRaw.detail} (${modLabel})` : pRaw.detail } : null;
 
         // Lógica de Contravidrio Dinámico
@@ -4045,16 +4499,32 @@ export const generateAssemblyOrderPDF = (
             }
           }
         } else {
-          const cutLen = evaluateFormula(rp.formula, modW, modH);
-          profileCuts.push([
-            p?.code || "S/D",
-            p?.detail || "-",
-            Math.round(cutLen),
-            rp.quantity,
-            `${rp.cutStart}° / ${rp.cutEnd}°`,
-          ]);
+          const cutLen = evaluatePocketProfileCut(rp, pocketSpecs3, modH);
+          const finalQty = resolvePocketQty3(rp, rp.quantity);
+          if (cutLen > 0 && finalQty > 0) {
+            profileCuts.push([
+              p?.code || "S/D",
+              p?.detail || "-",
+              pocketSpecs3.active ? formatPocketMm(cutLen) : Math.round(cutLen),
+              finalQty,
+              `${rp.cutStart}° / ${rp.cutEnd}°`,
+            ]);
+          }
         }
       });
+      if (pocketSpecs3.active) {
+        const sides = [
+          pocketSpecs3.leftEnabled ? `Izq (+${formatPocketMm(pocketSpecs3.leftPocketWidthMm)} mm, S=${formatPocketMm(pocketSpecs3.leftOverlapMm)} mm)` : null,
+          pocketSpecs3.rightEnabled ? `Der (+${formatPocketMm(pocketSpecs3.rightPocketWidthMm)} mm, S=${formatPocketMm(pocketSpecs3.rightOverlapMm)} mm)` : null,
+        ].filter(Boolean).join(" | ");
+        const sidesActiveCount = (pocketSpecs3.leftEnabled ? 1 : 0) + (pocketSpecs3.rightEnabled ? 1 : 0);
+        pocketWorkshopNotes.push(
+          `[${modLabel}] BOLSILLO (${pocketSpecs3.numLeaves}H): Vano Libre W=${formatPocketMm(modW)} mm | Largo Total Marco=${formatPocketMm(pocketSpecs3.frameExtendedW)} mm | ${sides} | Delta Hoja=+${formatPocketMm(pocketSpecs3.deltaPerLeafMm)} mm | Topes bolsillo: ${sidesActiveCount * 2} unid. | Felpa adicional guías: ${formatPocketMm((pocketSpecs3.totalFrameExtensionMm / 1000) * 2)} ml` +
+          (pocketSpecs3.exceedsBarLength
+            ? ` | ALERTA BARRA: Umbral/Dintel (${formatPocketMm(pocketSpecs3.maxFrameCutMm)} mm) supera ${pocketSpecs3.standardBarLengthMm} mm (prever acople o corte especial)`
+            : ""),
+        );
+      }
 
       if (usedGlazingBeadIds.size === 0) {
         (recipe.profiles || []).forEach((rp) => {
@@ -4071,7 +4541,9 @@ export const generateAssemblyOrderPDF = (
           if (trProfRaw) {
             const trProf = { ...trProfRaw, detail: isSet ? `${trProfRaw.detail} (${modLabel})` : trProfRaw.detail };
             const f = t.formula || recipeTransomFormula;
-            const cutLen = evaluateFormula(f, modW, modH);
+            const cutLen =
+              evaluateFormula(f, modW, modH) +
+              (f.toUpperCase().includes("W") ? pocketSpecs3.deltaPerLeafMm : 0);
             profileCuts.push([
               trProf.code,
               trProf.detail,
@@ -4681,7 +5153,32 @@ export const generateAssemblyOrderPDF = (
       styles: { fontSize: 7 },
       headStyles: { fillColor: [51, 65, 85] },
     });
-    currentY = (doc as any).lastAutoTable.finalY + 15;
+    currentY = (doc as any).lastAutoTable.finalY + 6;
+    if (pocketWorkshopNotes.length > 0) {
+      if (currentY > 250) {
+        doc.addPage();
+        currentY = 20;
+      }
+      const noteLines = [
+        ...pocketWorkshopNotes,
+        "NOTA TÉCNICA OBLIGATORIA: Prever tapajuntas desmontable en dintel para mantenimiento y regulación de carros.",
+      ].flatMap((line) => doc.splitTextToSize(line, pageWidth - 36));
+      const boxH = 10 + noteLines.length * 4;
+      doc.setFillColor(240, 249, 255);
+      doc.setDrawColor(14, 165, 233);
+      doc.rect(15, currentY, pageWidth - 30, boxH, "FD");
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(3, 105, 161);
+      doc.text("DETALLE BOLSILLO (POCKET) Y MANTENIMIENTO", 18, currentY + 5);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(7);
+      doc.setTextColor(30, 41, 59);
+      doc.text(noteLines, 18, currentY + 9.5);
+      currentY += boxH + 10;
+    } else {
+      currentY += 9;
+    }
   });
   doc.save(`Taller_${quote.clientName}.pdf`);
 };
@@ -5207,6 +5704,17 @@ export const generateCounterSalePDF = (
         ? "nota_credito"
         : "venta");
 
+  const effectiveDeliveryStatus =
+    docType === "venta" ? computeSaleDeliveryStatus(sale) : undefined;
+  const showDeliveryBreakdown =
+    docType === "venta" &&
+    (effectiveDeliveryStatus !== "entregado" ||
+      (sale.deliveries && sale.deliveries.length > 0));
+  const effectivePaymentStatus =
+    docType === "venta" ? computeSalePaymentStatus(sale) : undefined;
+  const paidAmount = docType === "venta" ? getSalePaidAmount(sale) : 0;
+  const pendingBalance = docType === "venta" ? getSalePendingBalance(sale) : 0;
+
   if (docType === "presupuesto") {
     doc.setFontSize(10);
     doc.setFont("helvetica", "bold");
@@ -5231,17 +5739,31 @@ export const generateCounterSalePDF = (
       });
     }
     currentY += 6;
-  } else if (sale.deliveryStatus && sale.deliveryStatus !== "entregado") {
-    doc.setFontSize(9);
+  } else {
+    doc.setFontSize(10);
     doc.setFont("helvetica", "bold");
-    doc.setTextColor(180, 83, 9);
-    doc.text(
-      `COMPROBANTE N° ${sale.saleNumber} — ENTREGA: ${
-        sale.deliveryStatus === "parcial" ? "PARCIAL" : "PENDIENTE DE RETIRO"
-      }`,
-      15,
-      currentY,
-    );
+    doc.setTextColor(30, 41, 59);
+    doc.text(`COMPROBANTE DE VENTA N° ${sale.saleNumber}`, 15, currentY);
+
+    if (effectiveDeliveryStatus === "parcial") {
+      doc.setFontSize(8.5);
+      doc.setTextColor(180, 83, 9);
+      doc.text("ENTREGA: PARCIAL", pageWidth - 15, currentY, {
+        align: "right",
+      });
+    } else if (effectiveDeliveryStatus === "pendiente") {
+      doc.setFontSize(8.5);
+      doc.setTextColor(185, 28, 28);
+      doc.text("ENTREGA: PENDIENTE DE RETIRO", pageWidth - 15, currentY, {
+        align: "right",
+      });
+    } else if (showDeliveryBreakdown) {
+      doc.setFontSize(8.5);
+      doc.setTextColor(4, 120, 87);
+      doc.text("ENTREGA: COMPLETA", pageWidth - 15, currentY, {
+        align: "right",
+      });
+    }
     currentY += 6;
   }
 
@@ -5259,12 +5781,47 @@ export const generateCounterSalePDF = (
     { align: "right" },
   );
 
-  if (sale.clientPhone) {
+  if (sale.clientPhone || docType === "venta") {
     currentY += 5;
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8.5);
     doc.setTextColor(71, 85, 105);
-    doc.text(`TEL: ${sale.clientPhone}`, 15, currentY);
+    if (sale.clientPhone) {
+      doc.text(`TEL: ${sale.clientPhone}`, 15, currentY);
+    }
+    if (docType === "venta") {
+      const payLabel = getPaymentMethodLabel(sale.paymentMethod);
+      const statusTxt =
+        effectivePaymentStatus === "pagado"
+          ? "PAGADO"
+          : effectivePaymentStatus === "parcial"
+            ? `PAGO PARCIAL (DEBE $${pendingBalance.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`
+            : "PENDIENTE EN CUENTA";
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(
+        effectivePaymentStatus === "pagado"
+          ? 4
+          : effectivePaymentStatus === "parcial"
+            ? 180
+            : 185,
+        effectivePaymentStatus === "pagado"
+          ? 120
+          : effectivePaymentStatus === "parcial"
+            ? 83
+            : 28,
+        effectivePaymentStatus === "pagado"
+          ? 87
+          : effectivePaymentStatus === "parcial"
+            ? 9
+            : 28,
+      );
+      doc.text(
+        `PAGO: ${payLabel.toUpperCase()} · ${statusTxt}`,
+        pageWidth - 15,
+        currentY,
+        { align: "right" },
+      );
+    }
   }
   currentY += 7;
 
@@ -5283,37 +5840,113 @@ export const generateCounterSalePDF = (
     return item.stockUnit || "Unid.";
   };
 
-  const body = sale.items.map((it) => {
-    const specParts = [it.detail];
-    if (it.category === "aluminum") {
-      if (it.line) specParts.push(`Línea: ${it.line}`);
-      if (it.colorName) specParts.push(`Color: ${it.colorName}`);
-    }
-    return [
-      it.code,
-      specParts.join(" | "),
-      modeLabel(it),
-      it.quantity.toString(),
-      `$${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-      `$${it.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
-    ];
-  });
+  const formatQtyValue = (val: number) => {
+    const rounded = Math.round(val * 10000) / 10000;
+    return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2);
+  };
 
-  autoTable(doc, {
-    startY: currentY,
-    head: [["CÓDIGO", "DESCRIPCIÓN / LÍNEA / COLOR", "MODO", "CANT.", "P. UNIT.", "SUBTOTAL"]],
-    body,
-    theme: "grid",
-    headStyles: { fillColor: [30, 41, 59], fontSize: 8 },
-    styles: { fontSize: 8 },
-    columnStyles: {
-      3: { halign: "center" },
-      4: { halign: "right" },
-      5: { halign: "right", fontStyle: "bold" },
-    },
-  });
+  if (showDeliveryBreakdown) {
+    const body = sale.items.map((it) => {
+      const specParts = [it.detail];
+      if (it.category === "aluminum") {
+        if (it.line) specParts.push(`Línea: ${it.line}`);
+        if (it.colorName) specParts.push(`Color: ${it.colorName}`);
+      }
+      const delQty = getSaleItemDeliveredQty(it, sale);
+      const pendQty = getSaleItemPendingQty(it, sale);
+      return [
+        it.code,
+        specParts.join(" | "),
+        modeLabel(it),
+        formatQtyValue(it.quantity),
+        formatQtyValue(delQty),
+        formatQtyValue(pendQty),
+        `$${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        `$${it.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      ];
+    });
+
+    autoTable(doc, {
+      startY: currentY,
+      head: [[
+        "CÓDIGO",
+        "DESCRIPCIÓN / LÍNEA / COLOR",
+        "MODO",
+        "VEND.",
+        "ENTREG.",
+        "PEND.",
+        "P. UNIT.",
+        "SUBTOTAL",
+      ]],
+      body,
+      theme: "grid",
+      headStyles: { fillColor: [30, 41, 59], fontSize: 7.5 },
+      styles: { fontSize: 7.5, cellPadding: 2 },
+      columnStyles: {
+        0: { cellWidth: 18 },
+        2: { cellWidth: 18 },
+        3: { halign: "center", cellWidth: 14 },
+        4: { halign: "center", cellWidth: 15, fontStyle: "bold" },
+        5: { halign: "center", cellWidth: 14, fontStyle: "bold" },
+        6: { halign: "right", cellWidth: 23 },
+        7: { halign: "right", fontStyle: "bold", cellWidth: 24 },
+      },
+      didParseCell: (data) => {
+        if (data.section === "body") {
+          const item = sale.items[data.row.index];
+          if (!item) return;
+          if (data.column.index === 4) {
+            const del = getSaleItemDeliveredQty(item, sale);
+            data.cell.styles.textColor = del > 0.0001 ? [4, 120, 87] : [148, 163, 184];
+          }
+          if (data.column.index === 5) {
+            const pend = getSaleItemPendingQty(item, sale);
+            data.cell.styles.textColor = pend > 0.0001 ? [180, 83, 9] : [148, 163, 184];
+            if (pend > 0.0001) {
+              data.cell.styles.fillColor = [254, 243, 199];
+            }
+          }
+        }
+      },
+    });
+  } else {
+    const body = sale.items.map((it) => {
+      const specParts = [it.detail];
+      if (it.category === "aluminum") {
+        if (it.line) specParts.push(`Línea: ${it.line}`);
+        if (it.colorName) specParts.push(`Color: ${it.colorName}`);
+      }
+      return [
+        it.code,
+        specParts.join(" | "),
+        modeLabel(it),
+        it.quantity.toString(),
+        `$${it.unitPrice.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+        `$${it.subtotal.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      ];
+    });
+
+    autoTable(doc, {
+      startY: currentY,
+      head: [["CÓDIGO", "DESCRIPCIÓN / LÍNEA / COLOR", "MODO", "CANT.", "P. UNIT.", "SUBTOTAL"]],
+      body,
+      theme: "grid",
+      headStyles: { fillColor: [30, 41, 59], fontSize: 8 },
+      styles: { fontSize: 8 },
+      columnStyles: {
+        3: { halign: "center" },
+        4: { halign: "right" },
+        5: { halign: "right", fontStyle: "bold" },
+      },
+    });
+  }
 
   currentY = (doc as any).lastAutoTable.finalY + 8;
+
+  if (currentY > 250) {
+    doc.addPage();
+    currentY = 20;
+  }
 
   const summaryX = pageWidth - 85;
   doc.setFontSize(9);
@@ -5365,13 +5998,58 @@ export const generateCounterSalePDF = (
     currentY + 3,
     { align: "right" },
   );
+  currentY += 12;
+
+  if (docType === "venta" && (sale.paymentMethod === "cuenta_corriente" || pendingBalance > 0.01)) {
+    doc.setFontSize(8.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(4, 120, 87);
+    doc.text("ABONADO:", summaryX, currentY);
+    doc.text(
+      `$${paidAmount.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      pageWidth - 15,
+      currentY,
+      { align: "right" },
+    );
+    currentY += 5.5;
+
+    doc.setFont("helvetica", "bold");
+    doc.setTextColor(pendingBalance > 0.01 ? 185 : 4, pendingBalance > 0.01 ? 28 : 120, pendingBalance > 0.01 ? 28 : 87);
+    doc.text("SALDO EN CUENTA:", summaryX, currentY);
+    doc.text(
+      `$${pendingBalance.toLocaleString("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+      pageWidth - 15,
+      currentY,
+      { align: "right" },
+    );
+    currentY += 8;
+  }
 
   if (sale.notes) {
-    currentY += 16;
     doc.setFontSize(8);
     doc.setFont("helvetica", "italic");
     doc.setTextColor(100, 116, 139);
-    doc.text(`Observaciones: ${sale.notes}`, 15, currentY);
+    const noteLines = doc.splitTextToSize(`Observaciones: ${sale.notes}`, pageWidth - 30);
+    doc.text(noteLines, 15, currentY);
+    currentY += noteLines.length * 4.5 + 4;
+  }
+
+  if (showDeliveryBreakdown || sale.paymentMethod === "cuenta_corriente") {
+    if (currentY > 258) {
+      doc.addPage();
+      currentY = 25;
+    } else {
+      currentY += 10;
+    }
+
+    doc.setDrawColor(148, 163, 184);
+    doc.line(15, currentY, 92, currentY);
+    doc.line(112, currentY, pageWidth - 15, currentY);
+    doc.setFontSize(7.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(100, 116, 139);
+    doc.text("Firma Cliente / Quien retira", 15, currentY + 4);
+    doc.text("Aclaración y DNI", 112, currentY + 4);
   }
 
   const filePrefix =

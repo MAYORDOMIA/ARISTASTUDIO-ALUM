@@ -76,9 +76,11 @@ CREATE TABLE IF NOT EXISTS public.maestro_recetas (
     name TEXT NOT NULL,
     line TEXT,
     type TEXT,
+    jamba_1_lado_mm NUMERIC(8,2) DEFAULT NULL,
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now()
 );
+ALTER TABLE public.maestro_recetas ADD COLUMN IF NOT EXISTS jamba_1_lado_mm NUMERIC(8,2) DEFAULT NULL;
 
 CREATE TABLE IF NOT EXISTS public.maestro_tratamientos (
     id TEXT PRIMARY KEY,
@@ -157,10 +159,12 @@ CREATE TABLE IF NOT EXISTS public.recetas_usuario (
     master_ref TEXT REFERENCES public.maestro_recetas(id) ON DELETE SET NULL,
     receta_id TEXT NOT NULL,
     name TEXT NOT NULL,
+    jamba_1_lado_mm NUMERIC(8,2) DEFAULT NULL,
     data JSONB NOT NULL,
     created_at TIMESTAMPTZ DEFAULT now(),
     UNIQUE(user_id, receta_id)
 );
+ALTER TABLE public.recetas_usuario ADD COLUMN IF NOT EXISTS jamba_1_lado_mm NUMERIC(8,2) DEFAULT NULL;
 
 -- Note: If you already had this table, you might need to drop it/recreate it or manually add the receta_id column
 -- and change the UNIQUE constraint.

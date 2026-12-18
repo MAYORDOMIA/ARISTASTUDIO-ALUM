@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from "react";
-import { ProductRecipe, BlindPanel, AluminumProfile } from "../types";
+import { ProductRecipe, BlindPanel, AluminumProfile, PocketSlidingConfig } from "../types";
+import { resolvePocketSlidingSpecs } from "../services/calculator";
 import { drawDetailedOpening, renderAdaptiveTJ, Segment } from "./QuotingModule";
 
 export interface OpeningIllustrationProps {
@@ -23,6 +24,7 @@ export interface OpeningIllustrationProps {
   allBlindPanels?: BlindPanel[];
   allProfiles?: AluminumProfile[];
   customImageUrl?: string;
+  pocketSliding?: PocketSlidingConfig;
 }
 
 export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
@@ -46,6 +48,7 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
   allBlindPanels = [],
   allProfiles = [],
   customImageUrl,
+  pocketSliding,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -72,16 +75,25 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
 
     const w = Math.max(200, Number(width) || 1500);
     const h = Math.max(200, Number(height) || 1100);
+    const pocketSpecs = resolvePocketSlidingSpecs(
+      { ...recipe, visualType: visualType || recipe?.visualType, name: recipe?.name || name },
+      w,
+      h,
+      pocketSliding,
+      allProfiles,
+    );
+    const totalVisualW = w + pocketSpecs.leftPocketWidthMm + pocketSpecs.rightPocketWidthMm;
 
     // Margen para dar espacio al dibujo y al tapajuntas exterior si está activo
     const pad = (isThumbnail ? 20 : 36) + (withTJ ? 12 : 0);
     const availW = canvasW - pad * 2;
     const availH = canvasH - pad * 2;
 
-    const pxPerMm = Math.min(availW / w, availH / h);
+    const pxPerMm = Math.min(availW / totalVisualW, availH / h);
     const drawW = w * pxPerMm;
     const drawH = h * pxPerMm;
-    const startX = (canvasW - drawW) / 2;
+    const totalVisualPx = totalVisualW * pxPerMm;
+    const startX = (canvasW - totalVisualPx) / 2 + pocketSpecs.leftPocketWidthMm * pxPerMm;
     const startY = (canvasH - drawH) / 2;
 
     let resolvedVt = (visualType || recipe?.visualType || "").trim();
@@ -128,6 +140,8 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
       glassFormulaW: recipe?.glassFormulaW || "",
       glassFormulaH: recipe?.glassFormulaH || "",
       leaves: recipe?.leaves || (resolvedVt.includes("4") ? 4 : resolvedVt.includes("3") ? 3 : 2),
+      jamba_1_lado_mm: recipe?.jamba_1_lado_mm ?? recipe?.jamba1LadoMm ?? 0,
+      jamba1LadoMm: recipe?.jamba_1_lado_mm ?? recipe?.jamba1LadoMm ?? 0,
       defaultTransoms: recipe?.defaultTransoms || [],
       transomThickness: recipe?.transomThickness,
     };
@@ -181,7 +195,16 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
         blindPaneIds,
         allBlindPanels,
         allProfiles,
-        false
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        1,
+        1,
+        [],
+        pocketSliding
       );
 
       // Dibujar Tapajuntas adaptativo perimetral si está activo
@@ -226,6 +249,7 @@ export const OpeningIllustration: React.FC<OpeningIllustrationProps> = ({
     hasCustomPhoto,
     allBlindPanels,
     allProfiles,
+    pocketSliding,
   ]);
 
   if (hasCustomPhoto) {
@@ -282,6 +306,7 @@ export function renderOpeningToDataUrl(options: {
   customImageUrl?: string;
   widthPx?: number;
   heightPx?: number;
+  pocketSliding?: PocketSlidingConfig;
 }): string | undefined {
   const {
     recipe,
@@ -303,6 +328,7 @@ export function renderOpeningToDataUrl(options: {
     customImageUrl,
     widthPx = 500,
     heightPx = 380,
+    pocketSliding,
   } = options;
 
   const imgUrl = customImageUrl || recipe?.image;
@@ -330,15 +356,23 @@ export function renderOpeningToDataUrl(options: {
 
     const w = Math.max(200, Number(width) || 1500);
     const h = Math.max(200, Number(height) || 1100);
+    const pocketSpecs = resolvePocketSlidingSpecs(
+      { ...recipe, visualType: visualType || recipe?.visualType, name: recipe?.name || name },
+      w,
+      h,
+      pocketSliding,
+      allProfiles,
+    );
+    const totalVisualW = w + pocketSpecs.leftPocketWidthMm + pocketSpecs.rightPocketWidthMm;
 
     const pad = 24 + (withTJ ? 12 : 0);
     const availW = widthPx - pad * 2;
     const availH = heightPx - pad * 2;
 
-    const pxPerMm = Math.min(availW / w, availH / h);
+    const pxPerMm = Math.min(availW / totalVisualW, availH / h);
     const drawW = w * pxPerMm;
     const drawH = h * pxPerMm;
-    const startX = (widthPx - drawW) / 2;
+    const startX = (widthPx - totalVisualW * pxPerMm) / 2 + pocketSpecs.leftPocketWidthMm * pxPerMm;
     const startY = (heightPx - drawH) / 2;
 
     let resolvedVt = (visualType || recipe?.visualType || "").trim();
@@ -384,6 +418,8 @@ export function renderOpeningToDataUrl(options: {
       glassFormulaW: recipe?.glassFormulaW || "",
       glassFormulaH: recipe?.glassFormulaH || "",
       leaves: recipe?.leaves || (resolvedVt.includes("4") ? 4 : resolvedVt.includes("3") ? 3 : 2),
+      jamba_1_lado_mm: recipe?.jamba_1_lado_mm ?? recipe?.jamba1LadoMm ?? 0,
+      jamba1LadoMm: recipe?.jamba_1_lado_mm ?? recipe?.jamba1LadoMm ?? 0,
       defaultTransoms: recipe?.defaultTransoms || [],
       transomThickness: recipe?.transomThickness,
     };
@@ -432,7 +468,16 @@ export function renderOpeningToDataUrl(options: {
       blindPaneIds,
       allBlindPanels,
       allProfiles,
-      false
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      1,
+      1,
+      [],
+      pocketSliding
     );
 
     if (withTJ) {

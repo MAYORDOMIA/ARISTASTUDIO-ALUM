@@ -19,6 +19,9 @@ import {
   StockDeliveryRecord,
   StockItem,
   StockMovement,
+  StockPaymentMethod,
+  StockPaymentRecord,
+  StockPaymentStatus,
   Treatment,
 } from "../types";
 import {
@@ -28,6 +31,10 @@ import {
   getBaseRecipeMosquiteroSpec,
   isMosquiteroRecipe,
   isMosquiteroTransomRole,
+  resolvePocketSlidingSpecs,
+  createPocketJambQtyResolver,
+  evaluatePocketProfileCut,
+  resolvePocketProfileDefinition,
 } from "./calculator";
 import {
   calculateSalesGrams,
@@ -769,6 +776,15 @@ export const extractQuoteMaterialsForStock = (
       const beadStyle = item.glazingBeadStyle || "Recto";
 
       const usedGlazingBeadIds = new Set<string>();
+      const pocketSpecs = resolvePocketSlidingSpecs(
+        recipe,
+        modW,
+        modH,
+        mod.pocketSliding,
+        aluminum,
+        (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      const resolvePocketQty = createPocketJambQtyResolver(pocketSpecs);
       const filteredProfiles = filterDVHProfiles(
         recipe.profiles || [],
         mod.isDVH,
@@ -830,7 +846,13 @@ export const extractQuoteMaterialsForStock = (
           )
             return;
           const role = rp.role?.toLowerCase() || "";
-          let p = aluminum.find((a) => a.id === rp.profileId);
+          let p = resolvePocketProfileDefinition(
+            rp,
+            pocketSpecs,
+            recipe,
+            aluminum,
+            (mod.leafAlternative || (mod.isDVH ? "B" : "A")) as "A" | "B",
+          );
 
           if (
             rp.glazingBeadOptions &&
@@ -1013,8 +1035,12 @@ export const extractQuoteMaterialsForStock = (
                 totalMm += (cutLen + discWidth) * rp.quantity * item.quantity;
             }
           } else {
-            const len = evaluateFormula(rp.formula, modW, modH);
-            totalMm = (len + discWidth) * rp.quantity * item.quantity;
+            const len = evaluatePocketProfileCut(rp, pocketSpecs, modH);
+            const finalQty = resolvePocketQty(rp, rp.quantity);
+            totalMm =
+              finalQty > 0 && len > 0
+                ? (len + discWidth) * finalQty * item.quantity
+                : 0;
           }
 
           if (totalMm > 0) {
@@ -1038,7 +1064,9 @@ export const extractQuoteMaterialsForStock = (
           );
           if (trProf) {
             const f = t.formula || recipeTransomFormula;
-            const cutLen = evaluateFormula(f, modW, modH);
+            const cutLen =
+              evaluateFormula(f, modW, modH) +
+              (f.toUpperCase().includes("W") ? pocketSpecs.deltaPerLeafMm : 0);
             const totalMm =
               (cutLen + discWidth) * recipeTransomQty * item.quantity;
             addAlu(trProf, line, colorId, colorName, totalMm);
@@ -1669,6 +1697,57 @@ export const computeSaleDeliveryStatus = (
   return "parcial";
 };
 
+export const getSalePaidAmount = (
+  sale: Pick<
+    CounterSale,
+    "total" | "paidAmount" | "paymentMethod" | "payments" | "documentType"
+  >,
+): number => {
+  const total = Math.max(0, Number(sale.total || 0));
+  if (typeof sale.paidAmount === "number" && Number.isFinite(sale.paidAmount)) {
+    return Math.max(0, Math.min(total, Math.round(sale.paidAmount * 100) / 100));
+  }
+  if (Array.isArray(sale.payments) && sale.payments.length > 0) {
+    const sum = sale.payments.reduce((acc, p) => acc + Number(p.amount || 0), 0);
+    return Math.max(0, Math.min(total, Math.round(sum * 100) / 100));
+  }
+  if (sale.paymentMethod === "cuenta_corriente") return 0;
+  return Math.round(total * 100) / 100;
+};
+
+export const getSalePendingBalance = (
+  sale: Pick<
+    CounterSale,
+    "total" | "paidAmount" | "paymentMethod" | "payments" | "documentType"
+  >,
+): number => {
+  const total = Math.max(0, Number(sale.total || 0));
+  const paid = getSalePaidAmount(sale);
+  const diff = Math.round((total - paid) * 100) / 100;
+  return diff <= 0.01 ? 0 : diff;
+};
+
+export const computeSalePaymentStatus = (
+  sale: Pick<
+    CounterSale,
+    "total" | "paidAmount" | "paymentMethod" | "payments" | "documentType" | "paymentStatus"
+  >,
+): StockPaymentStatus => {
+  const total = Math.max(0, Number(sale.total || 0));
+  if (total <= 0.01) return "pagado";
+  const paid = getSalePaidAmount(sale);
+  const pend = getSalePendingBalance(sale);
+  if (pend <= 0.01) return "pagado";
+  if (paid <= 0.01) return "pendiente";
+  return "parcial";
+};
+
+export const getPaymentMethodLabel = (method?: StockPaymentMethod): string => {
+  if (method === "transferencia") return "Transferencia";
+  if (method === "cuenta_corriente") return "Cuenta Corriente";
+  return "Efectivo";
+};
+
 // --- Persistencia Local + Supabase (con degradación elegante si falta correr stock_schema.sql) ---
 interface LocalStockSnapshot {
   items: StockItem[];
@@ -1905,47 +1984,139 @@ const mapStockClientToRow = (
   return row;
 };
 
+const META_MARKER_PREFIX = "<!--ARISTA_META:";
+const META_MARKER_SUFFIX = "-->";
+
+const extractEmbeddedSaleMeta = (rawNotes: string): {
+  cleanNotes: string;
+  meta: Record<string, any> | null;
+} => {
+  const idx = rawNotes.indexOf(META_MARKER_PREFIX);
+  if (idx === -1) return { cleanNotes: rawNotes, meta: null };
+  const endIdx = rawNotes.indexOf(META_MARKER_SUFFIX, idx + META_MARKER_PREFIX.length);
+  if (endIdx === -1) return { cleanNotes: rawNotes, meta: null };
+  const jsonStr = rawNotes
+    .slice(idx + META_MARKER_PREFIX.length, endIdx)
+    .trim();
+  const before = rawNotes.slice(0, idx).trim();
+  const after = rawNotes.slice(endIdx + META_MARKER_SUFFIX.length).trim();
+  const cleanNotes = [before, after].filter(Boolean).join(" ").trim();
+  try {
+    return { cleanNotes, meta: JSON.parse(jsonStr) };
+  } catch {
+    return { cleanNotes: rawNotes, meta: null };
+  }
+};
+
 const mapRowToSale = (r: any): CounterSale => {
   const docType = resolveCounterDocumentType({
     documentType: r.document_type,
     saleNumber: r.sale_number,
   });
   const items: CounterSaleItem[] = Array.isArray(r.items) ? r.items : [];
-  const rawNotes = String(r.notes || "");
+  const { cleanNotes: rawNotes, meta } = extractEmbeddedSaleMeta(
+    String(r.notes || ""),
+  );
   const inferredCambio =
-    r.credit_kind === "cambio" || rawNotes.includes("[CAMBIO]");
+    r.credit_kind === "cambio" ||
+    meta?.creditKind === "cambio" ||
+    rawNotes.includes("[CAMBIO]");
   const refMatch = rawNotes.match(/\[Ref:\s*([^\]]+)\]/);
   const deliveries: StockDeliveryRecord[] = Array.isArray(r.deliveries)
     ? r.deliveries
-    : [];
+    : Array.isArray(meta?.deliveries)
+      ? meta.deliveries
+      : [];
   const deliveryStatus = computeSaleDeliveryStatus({
     items,
-    deliveryStatus: r.delivery_status,
+    deliveryStatus: r.delivery_status || meta?.deliveryStatus,
   });
+
+  const total = Number(r.total || 0);
+  const paymentMethod: StockPaymentMethod =
+    r.payment_method === "transferencia" ||
+    r.payment_method === "cuenta_corriente" ||
+    r.payment_method === "efectivo"
+      ? r.payment_method
+      : meta?.paymentMethod === "transferencia" ||
+          meta?.paymentMethod === "cuenta_corriente" ||
+          meta?.paymentMethod === "efectivo"
+        ? meta.paymentMethod
+        : "efectivo";
+
+  const payments: StockPaymentRecord[] = Array.isArray(r.payments)
+    ? r.payments
+    : Array.isArray(meta?.payments)
+      ? meta.payments
+      : [];
+
+  const hasExplicitPaidCol =
+    r.paid_amount !== undefined && r.paid_amount !== null;
+  const hasExplicitPaidMeta =
+    meta?.paidAmount !== undefined && meta?.paidAmount !== null;
+
+  let paidAmount: number;
+  if (hasExplicitPaidCol) {
+    // If legacy column defaulted to 0 for an immediate cash/transfer sale without payment_method set, keep full total
+    if (
+      Number(r.paid_amount) === 0 &&
+      paymentMethod !== "cuenta_corriente" &&
+      !r.payment_status &&
+      !meta?.paymentStatus
+    ) {
+      paidAmount = total;
+    } else {
+      paidAmount = Number(r.paid_amount);
+    }
+  } else if (hasExplicitPaidMeta) {
+    paidAmount = Number(meta!.paidAmount);
+  } else if (paymentMethod === "cuenta_corriente") {
+    paidAmount = payments.reduce((acc, p) => acc + Number(p.amount || 0), 0);
+  } else {
+    paidAmount = total;
+  }
+
+  const paymentStatus = computeSalePaymentStatus({
+    total,
+    paidAmount,
+    paymentMethod,
+    payments,
+    paymentStatus: r.payment_status || meta?.paymentStatus,
+    documentType: docType,
+  });
+
   return {
     id: r.id,
     saleNumber: r.sale_number,
     documentType: docType,
     creditKind: inferredCambio ? "cambio" : "devolucion",
-    relatedSaleId: r.related_sale_id || undefined,
-    relatedSaleNumber: r.related_sale_number || refMatch?.[1]?.trim() || undefined,
+    relatedSaleId: r.related_sale_id || meta?.relatedSaleId || undefined,
+    relatedSaleNumber:
+      r.related_sale_number ||
+      meta?.relatedSaleNumber ||
+      refMatch?.[1]?.trim() ||
+      undefined,
     restockReturnedItems:
       r.restock_returned_items !== undefined &&
       r.restock_returned_items !== null
         ? Boolean(r.restock_returned_items)
         : true,
-    clientId: r.client_id || undefined,
+    clientId: r.client_id || meta?.clientId || undefined,
     clientName: r.client_name || "Consumidor Final",
     clientPhone: r.client_phone || "",
     deliveryStatus,
     deliveries,
+    paymentMethod,
+    paymentStatus,
+    paidAmount,
+    payments,
     items,
     marginPercentage: Number(r.margin_percentage || 35),
     discountPercentage: Number(r.discount_percentage || 0),
     includeTax: Boolean(r.include_tax),
     taxRate: Number(r.tax_rate || 21),
     subtotal: Number(r.subtotal || 0),
-    total: Number(r.total || 0),
+    total,
     notes: rawNotes,
     createdAt: r.created_at || new Date().toISOString(),
   };
@@ -1956,7 +2127,12 @@ const mapSaleToRow = (
   sale: CounterSale,
   includeExtendedColumns = true,
 ) => {
-  let notesStr = sale.notes || "";
+  let notesStr = (sale.notes || "").trim();
+  const paidAmt = getSalePaidAmount(sale);
+  const payStatus = computeSalePaymentStatus(sale);
+  const payMethod: StockPaymentMethod = sale.paymentMethod || "efectivo";
+  const delStatus = computeSaleDeliveryStatus(sale);
+
   if (!includeExtendedColumns) {
     if (
       sale.relatedSaleNumber &&
@@ -1967,6 +2143,19 @@ const mapSaleToRow = (
     if (sale.creditKind === "cambio" && !notesStr.includes("[CAMBIO]")) {
       notesStr = `[CAMBIO] ${notesStr}`.trim();
     }
+    const metaPayload = {
+      clientId: sale.clientId || undefined,
+      creditKind: sale.creditKind || undefined,
+      relatedSaleId: sale.relatedSaleId || undefined,
+      relatedSaleNumber: sale.relatedSaleNumber || undefined,
+      deliveryStatus: delStatus,
+      deliveries: Array.isArray(sale.deliveries) ? sale.deliveries : [],
+      paymentMethod: payMethod,
+      paymentStatus: payStatus,
+      paidAmount: paidAmt,
+      payments: Array.isArray(sale.payments) ? sale.payments : [],
+    };
+    notesStr = `${notesStr}\n${META_MARKER_PREFIX}${JSON.stringify(metaPayload)}${META_MARKER_SUFFIX}`.trim();
   }
   const baseRow: Record<string, any> = {
     id: sale.id,
@@ -1994,8 +2183,12 @@ const mapSaleToRow = (
         ? Boolean(sale.restockReturnedItems)
         : true;
     baseRow.client_id = sale.clientId || null;
-    baseRow.delivery_status = computeSaleDeliveryStatus(sale);
+    baseRow.delivery_status = delStatus;
     baseRow.deliveries = Array.isArray(sale.deliveries) ? sale.deliveries : [];
+    baseRow.payment_method = payMethod;
+    baseRow.payment_status = payStatus;
+    baseRow.paid_amount = paidAmt;
+    baseRow.payments = Array.isArray(sale.payments) ? sale.payments : [];
   }
   return baseRow;
 };
@@ -2067,6 +2260,16 @@ export const loadStockSnapshot = async (
       const mapped = mapRowToSale(r);
       const localMatch = localSalesMap.get(mapped.id);
       if (localMatch) {
+        const mergedPayments =
+          mapped.payments && mapped.payments.length >= (localMatch.payments?.length || 0)
+            ? mapped.payments
+            : localMatch.payments || [];
+        const mergedPaidAmount = Math.max(
+          getSalePaidAmount(mapped),
+          localMatch.paidAmount ?? 0,
+        );
+        const mergedPaymentMethod =
+          r.payment_method || localMatch.paymentMethod || mapped.paymentMethod;
         return {
           ...mapped,
           clientId: mapped.clientId || localMatch.clientId,
@@ -2081,6 +2284,16 @@ export const loadStockSnapshot = async (
           deliveryStatus: computeSaleDeliveryStatus({
             items: mapped.items,
             deliveryStatus: mapped.deliveryStatus || localMatch.deliveryStatus,
+          }),
+          paymentMethod: mergedPaymentMethod,
+          payments: mergedPayments,
+          paidAmount: Math.min(mapped.total, mergedPaidAmount),
+          paymentStatus: computeSalePaymentStatus({
+            total: mapped.total,
+            paidAmount: Math.min(mapped.total, mergedPaidAmount),
+            paymentMethod: mergedPaymentMethod,
+            payments: mergedPayments,
+            documentType: mapped.documentType,
           }),
         } as CounterSale;
       }

@@ -4,10 +4,12 @@ import {
   ArrowDownRight,
   ArrowLeftRight,
   ArrowUpRight,
+  Banknote,
   Boxes,
   Check,
   CheckCircle2,
   Clock,
+  CreditCard,
   Download,
   Edit3,
   FileText,
@@ -27,6 +29,7 @@ import {
   Truck,
   UserPlus,
   Users,
+  Wallet,
   Wind,
   X,
 } from "lucide-react";
@@ -46,6 +49,8 @@ import {
   StockDeliveryRecord,
   StockItem,
   StockMovement,
+  StockPaymentMethod,
+  StockPaymentRecord,
   Treatment,
 } from "../types";
 import {
@@ -56,12 +61,16 @@ import {
   computeAluminumCounterSaleLine,
   computeGlassCounterSaleLine,
   computeSaleDeliveryStatus,
+  computeSalePaymentStatus,
   findMatchingStockItem,
   getEffectiveStockGeneralDiscount,
   getEffectiveStockMargin,
   getKnownLines,
+  getPaymentMethodLabel,
   getSaleItemDeliveredQty,
   getSaleItemPendingQty,
+  getSalePaidAmount,
+  getSalePendingBalance,
   getStockItemDbPricing,
   inferProfileLinesMap,
   normalizeBarLengthMeters,
@@ -192,6 +201,8 @@ const StockSalesModule: React.FC<Props> = ({
   const [saleClientId, setSaleClientId] = useState<string>("");
   const [saleClientName, setSaleClientName] = useState("Consumidor Final");
   const [saleClientPhone, setSaleClientPhone] = useState("");
+  const [posPaymentMethod, setPosPaymentMethod] =
+    useState<StockPaymentMethod>("efectivo");
   const [posDeliveryMode, setPosDeliveryMode] = useState<DeliveryStatus>("entregado");
   const [posPartialDelivered, setPosPartialDelivered] = useState<Record<string, string>>({});
   const [saleDiscountPct, setSaleDiscountPct] = useState<string>("0");
@@ -204,7 +215,9 @@ const StockSalesModule: React.FC<Props> = ({
 
   // --- Cuentas de Clientes ---
   const [clientSearch, setClientSearch] = useState("");
-  const [clientFilter, setClientFilter] = useState<"all" | "pending_delivery" | "with_budgets">("all");
+  const [clientFilter, setClientFilter] = useState<
+    "all" | "with_debt" | "pending_delivery" | "with_budgets"
+  >("all");
   const [selectedClientKey, setSelectedClientKey] = useState<string>("");
   const [clientDetailTab, setClientDetailTab] = useState<"sales_deliveries" | "credit_notes" | "budgets" | "timeline">("sales_deliveries");
   const [clientModalOpen, setClientModalOpen] = useState(false);
@@ -227,6 +240,19 @@ const StockSalesModule: React.FC<Props> = ({
   const [deliveryInputQtys, setDeliveryInputQtys] = useState<Record<string, string>>({});
   const [deliveryNote, setDeliveryNote] = useState("Retiro en mostrador");
   const [isSavingDelivery, setIsSavingDelivery] = useState(false);
+
+  // --- Modal de Cobro / Registrar Pago (Cuenta Corriente) ---
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [paymentModalAccountKey, setPaymentModalAccountKey] = useState<string>("");
+  const [paymentModalTargetSaleId, setPaymentModalTargetSaleId] = useState<string>("");
+  const [paymentModalAmount, setPaymentModalAmount] = useState<string>("");
+  const [paymentModalMethod, setPaymentModalMethod] = useState<
+    "efectivo" | "transferencia"
+  >("efectivo");
+  const [paymentModalNote, setPaymentModalNote] = useState<string>(
+    "Pago a cuenta corriente",
+  );
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
 
   // --- Modal Nota de Crédito por Devolución / Cambio ---
   const [ncModalOpen, setNcModalOpen] = useState(false);
@@ -340,8 +366,10 @@ const StockSalesModule: React.FC<Props> = ({
     budgets: CounterSale[];
     creditNotes: CounterSale[];
     grossSold: number;
+    totalPaid: number;
     totalCredited: number;
     netTotal: number;
+    pendingDebt: number;
     pendingDeliverySalesCount: number;
     pendingItemsCount: number;
     lastActivityAt: string;
@@ -366,8 +394,10 @@ const StockSalesModule: React.FC<Props> = ({
         budgets: [],
         creditNotes: [],
         grossSold: 0,
+        totalPaid: 0,
         totalCredited: 0,
         netTotal: 0,
+        pendingDebt: 0,
         pendingDeliverySalesCount: 0,
         pendingItemsCount: 0,
         lastActivityAt: c.updatedAt || c.createdAt,
@@ -394,8 +424,10 @@ const StockSalesModule: React.FC<Props> = ({
           budgets: [],
           creditNotes: [],
           grossSold: 0,
+          totalPaid: 0,
           totalCredited: 0,
           netTotal: 0,
+          pendingDebt: 0,
           pendingDeliverySalesCount: 0,
           pendingItemsCount: 0,
           lastActivityAt: doc.createdAt,
@@ -410,6 +442,7 @@ const StockSalesModule: React.FC<Props> = ({
       if (docType === "venta") {
         acc.sales.push(doc);
         acc.grossSold += doc.total || 0;
+        acc.totalPaid += getSalePaidAmount(doc);
         const delStatus = computeSaleDeliveryStatus(doc);
         if (delStatus !== "entregado") {
           acc.pendingDeliverySalesCount += 1;
@@ -429,13 +462,24 @@ const StockSalesModule: React.FC<Props> = ({
 
     const list = Array.from(byKey.values()).map((acc) => ({
       ...acc,
-      netTotal: Math.max(0, Math.round((acc.grossSold - acc.totalCredited) * 100) / 100),
+      totalPaid: Math.round(acc.totalPaid * 100) / 100,
+      netTotal: Math.max(
+        0,
+        Math.round((acc.grossSold - acc.totalCredited) * 100) / 100,
+      ),
+      pendingDebt: Math.max(
+        0,
+        Math.round((acc.grossSold - acc.totalPaid - acc.totalCredited) * 100) /
+          100,
+      ),
     }));
 
     return list.sort((a, b) => {
       if (a.isConsumidorFinal !== b.isConsumidorFinal) {
         return a.isConsumidorFinal ? 1 : -1;
       }
+      const debtDiff = (b.pendingDebt > 0.01 ? 1 : 0) - (a.pendingDebt > 0.01 ? 1 : 0);
+      if (debtDiff !== 0) return debtDiff;
       if (b.pendingDeliverySalesCount !== a.pendingDeliverySalesCount) {
         return b.pendingDeliverySalesCount - a.pendingDeliverySalesCount;
       }
@@ -446,6 +490,9 @@ const StockSalesModule: React.FC<Props> = ({
   const filteredClientAccounts = useMemo(() => {
     const q = clientSearch.trim().toLowerCase();
     return clientAccounts.filter((acc) => {
+      if (clientFilter === "with_debt" && acc.pendingDebt <= 0.01) {
+        return false;
+      }
       if (clientFilter === "pending_delivery" && acc.pendingDeliverySalesCount === 0) {
         return false;
       }
@@ -1119,11 +1166,17 @@ const StockSalesModule: React.FC<Props> = ({
     return { subtotal, discPct, taxRate, taxAmt, total };
   }, [cart, saleDiscountPct, saleIncludeTax, config.taxRate]);
 
+  const isGenericClientForCredit =
+    posPaymentMethod === "cuenta_corriente" &&
+    !saleClientId &&
+    normalizeClientNameKey(saleClientName) === "consumidor final";
+
   const resetPosForm = () => {
     setCart([]);
     setSaleClientId("");
     setSaleClientName("Consumidor Final");
     setSaleClientPhone("");
+    setPosPaymentMethod("efectivo");
     setPosDeliveryMode("entregado");
     setPosPartialDelivered({});
     setSaleDiscountPct(String(stockGeneralDiscount));
@@ -1292,10 +1345,12 @@ const StockSalesModule: React.FC<Props> = ({
     client?: StockClient,
     fallbackName?: string,
     fallbackPhone?: string,
+    defaultPaymentMethod: StockPaymentMethod = "efectivo",
   ) => {
     setSaleClientId(client?.id || "");
     setSaleClientName(client?.name || fallbackName || "Consumidor Final");
     setSaleClientPhone(client?.phone || fallbackPhone || "");
+    setPosPaymentMethod(defaultPaymentMethod);
     setSaleDiscountPct(
       client?.useIndividualDiscount
         ? String(Number(client.individualDiscountPercentage ?? 0))
@@ -1382,8 +1437,184 @@ const StockSalesModule: React.FC<Props> = ({
     }
   };
 
+  // --- Lógica de Modal de Cobro / Pagos a Cuenta Corriente ---
+  const paymentModalAccount = useMemo(
+    () =>
+      paymentModalAccountKey
+        ? clientAccounts.find((a) => a.key === paymentModalAccountKey) || null
+        : null,
+    [paymentModalAccountKey, clientAccounts],
+  );
+
+  const paymentModalPendingSales = useMemo(() => {
+    if (paymentModalAccount) {
+      return [...paymentModalAccount.sales]
+        .filter((s) => getSalePendingBalance(s) > 0.01)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    }
+    if (paymentModalTargetSaleId && paymentModalTargetSaleId !== "__DISTRIBUTE__") {
+      const exact = confirmedSales.find((s) => s.id === paymentModalTargetSaleId);
+      return exact ? [exact] : [];
+    }
+    return [];
+  }, [paymentModalAccount, paymentModalTargetSaleId, confirmedSales]);
+
+  const paymentModalMaxAmount = useMemo(() => {
+    if (paymentModalTargetSaleId === "__DISTRIBUTE__") {
+      const sumPending = paymentModalPendingSales.reduce(
+        (acc, s) => acc + getSalePendingBalance(s),
+        0,
+      );
+      if (paymentModalAccount) {
+        return Math.max(
+          0,
+          Math.min(Math.round(sumPending * 100) / 100, paymentModalAccount.pendingDebt),
+        );
+      }
+      return Math.round(sumPending * 100) / 100;
+    }
+    const target = paymentModalPendingSales.find(
+      (s) => s.id === paymentModalTargetSaleId,
+    );
+    return target ? getSalePendingBalance(target) : 0;
+  }, [
+    paymentModalTargetSaleId,
+    paymentModalPendingSales,
+    paymentModalAccount,
+  ]);
+
+  const openPaymentModalForSale = (sale: CounterSale) => {
+    const pend = getSalePendingBalance(sale);
+    if (pend <= 0.01) return;
+    setPaymentModalAccountKey("");
+    setPaymentModalTargetSaleId(sale.id);
+    setPaymentModalAmount(String(pend));
+    setPaymentModalMethod("efectivo");
+    setPaymentModalNote("Pago en mostrador");
+    setPaymentModalOpen(true);
+  };
+
+  const openPaymentModalForAccount = (acc: ClientAccountSummary) => {
+    const pendSales = [...acc.sales]
+      .filter((s) => getSalePendingBalance(s) > 0.01)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (pendSales.length === 0) return;
+    const targetId =
+      pendSales.length === 1 ? pendSales[0].id : "__DISTRIBUTE__";
+    const sumPend = pendSales.reduce(
+      (sum, s) => sum + getSalePendingBalance(s),
+      0,
+    );
+    const defaultAmt = Math.max(
+      0,
+      Math.min(Math.round(sumPend * 100) / 100, acc.pendingDebt || sumPend),
+    );
+    setPaymentModalAccountKey(acc.key);
+    setPaymentModalTargetSaleId(targetId);
+    setPaymentModalAmount(String(defaultAmt));
+    setPaymentModalMethod("efectivo");
+    setPaymentModalNote("Pago a cuenta corriente");
+    setPaymentModalOpen(true);
+  };
+
+  const handleConfirmPaymentSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSavingPayment) return;
+    const rawAmt = Math.round((Number(paymentModalAmount) || 0) * 100) / 100;
+    if (rawAmt <= 0) return;
+
+    setIsSavingPayment(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const noteText =
+        paymentModalNote.trim() ||
+        (paymentModalMethod === "transferencia"
+          ? "Pago por transferencia"
+          : "Pago en efectivo");
+
+      if (paymentModalTargetSaleId === "__DISTRIBUTE__") {
+        let remaining = Math.min(rawAmt, paymentModalMaxAmount || rawAmt);
+        for (const sale of paymentModalPendingSales) {
+          if (remaining <= 0.01) break;
+          const salePend = getSalePendingBalance(sale);
+          if (salePend <= 0.01) continue;
+          const applyAmt = Math.min(salePend, Math.round(remaining * 100) / 100);
+          if (applyAmt <= 0.01) continue;
+
+          const currentPaid = getSalePaidAmount(sale);
+          const nextPaid = Math.min(
+            sale.total,
+            Math.round((currentPaid + applyAmt) * 100) / 100,
+          );
+          const newRecord: StockPaymentRecord = {
+            id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            date: nowIso,
+            amount: applyAmt,
+            method: paymentModalMethod,
+            note: noteText,
+          };
+          const nextPayments = [newRecord, ...(sale.payments || [])];
+          const nextStatus = computeSalePaymentStatus({
+            total: sale.total,
+            paidAmount: nextPaid,
+            paymentMethod: sale.paymentMethod,
+            payments: nextPayments,
+          });
+          await onUpdateCounterSale({
+            ...sale,
+            paymentMethod: sale.paymentMethod || "cuenta_corriente",
+            paidAmount: nextPaid,
+            paymentStatus: nextStatus,
+            payments: nextPayments,
+          });
+          remaining = Math.round((remaining - applyAmt) * 100) / 100;
+        }
+      } else {
+        const targetSale = paymentModalPendingSales.find(
+          (s) => s.id === paymentModalTargetSaleId,
+        );
+        if (targetSale) {
+          const salePend = getSalePendingBalance(targetSale);
+          const applyAmt = Math.min(salePend, rawAmt);
+          if (applyAmt > 0.01) {
+            const currentPaid = getSalePaidAmount(targetSale);
+            const nextPaid = Math.min(
+              targetSale.total,
+              Math.round((currentPaid + applyAmt) * 100) / 100,
+            );
+            const newRecord: StockPaymentRecord = {
+              id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              date: nowIso,
+              amount: applyAmt,
+              method: paymentModalMethod,
+              note: noteText,
+            };
+            const nextPayments = [newRecord, ...(targetSale.payments || [])];
+            const nextStatus = computeSalePaymentStatus({
+              total: targetSale.total,
+              paidAmount: nextPaid,
+              paymentMethod: targetSale.paymentMethod,
+              payments: nextPayments,
+            });
+            await onUpdateCounterSale({
+              ...targetSale,
+              paymentMethod: targetSale.paymentMethod || "cuenta_corriente",
+              paidAmount: nextPaid,
+              paymentStatus: nextStatus,
+              payments: nextPayments,
+            });
+          }
+        }
+      }
+
+      setPaymentModalOpen(false);
+    } finally {
+      setIsSavingPayment(false);
+    }
+  };
+
   const handleFinalizeSale = async () => {
-    if (cart.length === 0 || isSubmittingSale) return;
+    if (cart.length === 0 || isSubmittingSale || isGenericClientForCredit) return;
     setIsSubmittingSale(true);
     try {
       const now = new Date();
@@ -1444,6 +1675,26 @@ const StockSalesModule: React.FC<Props> = ({
           )
         : undefined;
 
+      const initialPaidAmount =
+        posPaymentMethod === "cuenta_corriente" ? 0 : cartTotals.total;
+      const initialPaymentStatus = computeSalePaymentStatus({
+        total: cartTotals.total,
+        paidAmount: initialPaidAmount,
+        paymentMethod: posPaymentMethod,
+      });
+      const initialPayments: StockPaymentRecord[] =
+        posPaymentMethod !== "cuenta_corriente" && cartTotals.total > 0
+          ? [
+              {
+                id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                date: now.toISOString(),
+                amount: cartTotals.total,
+                method: posPaymentMethod,
+                note: "Pago al confirmar venta",
+              },
+            ]
+          : [];
+
       const sale: CounterSale = {
         id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber,
@@ -1451,6 +1702,10 @@ const StockSalesModule: React.FC<Props> = ({
         clientId: saleClientId || matchedClientByName?.id || undefined,
         clientName: saleClientName.trim() || "Consumidor Final",
         clientPhone: saleClientPhone.trim(),
+        paymentMethod: posPaymentMethod,
+        paymentStatus: initialPaymentStatus,
+        paidAmount: initialPaidAmount,
+        payments: initialPayments,
         deliveryStatus: computedDeliveryStatus,
         deliveries: initialDeliveries,
         items: itemsWithDelivery,
@@ -1546,6 +1801,7 @@ const StockSalesModule: React.FC<Props> = ({
     setSaleClientId(matchedClient?.id || budget.clientId || "");
     setSaleClientName(budget.clientName || "Consumidor Final");
     setSaleClientPhone(budget.clientPhone || matchedClient?.phone || "");
+    setPosPaymentMethod("efectivo");
     setPosDeliveryMode("entregado");
     setPosPartialDelivered({});
     setSaleDiscountPct(String(budget.discountPercentage || 0));
@@ -1576,6 +1832,21 @@ const StockSalesModule: React.FC<Props> = ({
         id: `sale_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         saleNumber,
         documentType: "venta",
+        paymentMethod: "efectivo",
+        paymentStatus: "pagado",
+        paidAmount: budget.total,
+        payments:
+          budget.total > 0
+            ? [
+                {
+                  id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  date: now.toISOString(),
+                  amount: budget.total,
+                  method: "efectivo",
+                  note: `Pago al confirmar presupuesto ${budget.saleNumber}`,
+                },
+              ]
+            : [],
         deliveryStatus: "entregado",
         deliveries: [
           {
@@ -3199,6 +3470,99 @@ const StockSalesModule: React.FC<Props> = ({
             </div>
 
             <div className="pt-4 border-t-2 border-slate-100 space-y-3">
+              {/* Lo primero: Modalidad de Pago */}
+              <div className="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[9px] font-black uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+                    <Wallet size={13} className="text-indigo-600" />
+                    Forma de Pago:
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        {
+                          id: "efectivo",
+                          label: "Efectivo",
+                          icon: Banknote,
+                          activeClass:
+                            "bg-emerald-600 text-white border-emerald-700",
+                        },
+                        {
+                          id: "transferencia",
+                          label: "Transferencia",
+                          icon: CreditCard,
+                          activeClass: "bg-sky-600 text-white border-sky-700",
+                        },
+                        {
+                          id: "cuenta_corriente",
+                          label: "Queda en Cuenta",
+                          icon: Wallet,
+                          activeClass:
+                            "bg-rose-600 text-white border-rose-700",
+                        },
+                      ] as const
+                    ).map((pm) => {
+                      const Icon = pm.icon;
+                      return (
+                        <button
+                          key={pm.id}
+                          type="button"
+                          onClick={() => setPosPaymentMethod(pm.id)}
+                          className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase border inline-flex items-center gap-1.5 transition-all ${
+                            posPaymentMethod === pm.id
+                              ? pm.activeClass
+                              : "bg-white text-slate-600 border-slate-200 hover:bg-slate-100"
+                          }`}
+                        >
+                          <Icon size={13} />
+                          {pm.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {posPaymentMethod === "cuenta_corriente" && (
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 px-2.5 py-2 rounded-lg border text-[11px] font-bold ${
+                      isGenericClientForCredit
+                        ? "bg-rose-50 border-rose-300 text-rose-800"
+                        : "bg-indigo-50/70 border-indigo-200 text-indigo-900"
+                    }`}
+                  >
+                    {isGenericClientForCredit ? (
+                      <>
+                        <span>
+                          Para cargar material a cuenta corriente, selecciona una
+                          Cuenta de Cliente (o crea una nueva) arriba.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openClientModal(null, true)}
+                          className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                        >
+                          <UserPlus size={12} /> Nueva Cuenta
+                        </button>
+                      </>
+                    ) : (
+                      <span>
+                        Se cargará a la cuenta de{" "}
+                        <strong className="font-black">{saleClientName}</strong>{" "}
+                        con saldo pendiente de{" "}
+                        <strong className="font-mono font-black">
+                          $
+                          {cartTotals.total.toLocaleString("es-AR", {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </strong>{" "}
+                        para cobrar luego en Efectivo o Transferencia.
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
               {/* Modalidad de entrega al confirmar */}
               <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
                 <span className="text-[9px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1.5">
@@ -3282,7 +3646,7 @@ const StockSalesModule: React.FC<Props> = ({
                   </label>
                   <input
                     type="text"
-                    placeholder="Retira en mostrador, efectivo/transferencia..."
+                    placeholder="Retira en mostrador, detalle de pago o remito..."
                     value={saleNotes}
                     onChange={(e) => setSaleNotes(e.target.value)}
                     className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold"
@@ -3335,10 +3699,21 @@ const StockSalesModule: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleFinalizeSale}
-                  disabled={cart.length === 0 || isSubmittingSale}
-                  className="w-full py-3.5 rounded-2xl bg-slate-900 hover:bg-emerald-600 disabled:opacity-40 text-white font-black uppercase text-xs tracking-widest shadow-lg flex items-center justify-center gap-2 transition-all"
+                  disabled={
+                    cart.length === 0 ||
+                    isSubmittingSale ||
+                    isGenericClientForCredit
+                  }
+                  className={`w-full py-3.5 rounded-2xl disabled:opacity-40 text-white font-black uppercase text-xs tracking-widest shadow-lg flex items-center justify-center gap-2 transition-all ${
+                    posPaymentMethod === "cuenta_corriente"
+                      ? "bg-rose-600 hover:bg-rose-700"
+                      : "bg-slate-900 hover:bg-emerald-600"
+                  }`}
                 >
-                  <Check size={18} /> Confirmar Venta y Descontar Stock
+                  <Check size={18} />
+                  {posPaymentMethod === "cuenta_corriente"
+                    ? "Cargar a Cuenta y Descontar Stock"
+                    : "Confirmar Venta y Descontar Stock"}
                 </button>
               </div>
             </div>
@@ -3385,6 +3760,7 @@ const StockSalesModule: React.FC<Props> = ({
               {(
                 [
                   { id: "all", label: "Todos" },
+                  { id: "with_debt", label: "Con Saldo" },
                   { id: "pending_delivery", label: "Pend. Entrega" },
                   { id: "with_budgets", label: "Con Presup." },
                 ] as const
@@ -3438,12 +3814,25 @@ const StockSalesModule: React.FC<Props> = ({
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="font-mono font-black text-xs text-slate-900">
-                            ${acc.netTotal.toLocaleString("es-AR")}
-                          </div>
-                          <div className="text-[9px] text-slate-400 font-semibold">
-                            neto
-                          </div>
+                          {acc.pendingDebt > 0.01 ? (
+                            <>
+                              <div className="font-mono font-black text-xs text-rose-700">
+                                ${acc.pendingDebt.toLocaleString("es-AR")}
+                              </div>
+                              <div className="text-[9px] text-rose-500 font-black uppercase">
+                                debe
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="font-mono font-black text-xs text-slate-900">
+                                ${acc.netTotal.toLocaleString("es-AR")}
+                              </div>
+                              <div className="text-[9px] text-slate-400 font-semibold">
+                                neto
+                              </div>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -3451,6 +3840,15 @@ const StockSalesModule: React.FC<Props> = ({
                         <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
                           {acc.sales.length} venta(s)
                         </span>
+                        {acc.pendingDebt > 0.01 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 inline-flex items-center gap-0.5">
+                            <Wallet size={9} /> Saldo ${acc.pendingDebt.toLocaleString("es-AR")}
+                          </span>
+                        ) : acc.sales.length > 0 ? (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            Al día
+                          </span>
+                        ) : null}
                         {acc.budgets.length > 0 && (
                           <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 border border-sky-200">
                             {acc.budgets.length} pres.
@@ -3560,6 +3958,31 @@ const StockSalesModule: React.FC<Props> = ({
                         <Edit3 size={12} /> Editar
                       </button>
                     )}
+                    {activeClientAccount.pendingDebt > 0.01 && (
+                      <button
+                        type="button"
+                        onClick={() => openPaymentModalForAccount(activeClientAccount)}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1 shadow-xs"
+                      >
+                        <Banknote size={12} /> Cobrar Saldo
+                      </button>
+                    )}
+                    {!activeClientAccount.isConsumidorFinal && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleStartSaleForClient(
+                            activeClientAccount.client,
+                            activeClientAccount.name,
+                            activeClientAccount.phone,
+                            "cuenta_corriente",
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1 shadow-xs"
+                      >
+                        <Wallet size={12} /> Cargar a Cuenta
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
@@ -3567,6 +3990,7 @@ const StockSalesModule: React.FC<Props> = ({
                           activeClientAccount.client,
                           activeClientAccount.name,
                           activeClientAccount.phone,
+                          "efectivo",
                         )
                       }
                       className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1 shadow-xs"
@@ -3703,7 +4127,7 @@ const StockSalesModule: React.FC<Props> = ({
                 )}
 
                 {/* Resumen de Cuenta */}
-                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
                   <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
                     <div className="text-[9px] font-black uppercase text-slate-400">
                       Vendido ({activeClientAccount.sales.length})
@@ -3720,12 +4144,48 @@ const StockSalesModule: React.FC<Props> = ({
                       -${activeClientAccount.totalCredited.toLocaleString("es-AR")}
                     </div>
                   </div>
-                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
-                    <div className="text-[9px] font-black uppercase text-emerald-700">
+                  <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
+                    <div className="text-[9px] font-black uppercase text-sky-700">
                       Neto Cuenta
                     </div>
-                    <div className="text-sm font-black font-mono text-emerald-800">
+                    <div className="text-sm font-black font-mono text-sky-900">
                       ${activeClientAccount.netTotal.toLocaleString("es-AR")}
+                    </div>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <div className="text-[9px] font-black uppercase text-emerald-700">
+                      Pagado
+                    </div>
+                    <div className="text-sm font-black font-mono text-emerald-800">
+                      ${activeClientAccount.totalPaid.toLocaleString("es-AR")}
+                    </div>
+                  </div>
+                  <div
+                    className={`p-2.5 rounded-xl border ${
+                      activeClientAccount.pendingDebt > 0.01
+                        ? "bg-rose-50 border-rose-300"
+                        : "bg-emerald-50/50 border-emerald-200"
+                    }`}
+                  >
+                    <div
+                      className={`text-[9px] font-black uppercase ${
+                        activeClientAccount.pendingDebt > 0.01
+                          ? "text-rose-700"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      Saldo en Cuenta
+                    </div>
+                    <div
+                      className={`text-sm font-black font-mono ${
+                        activeClientAccount.pendingDebt > 0.01
+                          ? "text-rose-800"
+                          : "text-emerald-700"
+                      }`}
+                    >
+                      {activeClientAccount.pendingDebt > 0.01
+                        ? `$${activeClientAccount.pendingDebt.toLocaleString("es-AR")}`
+                        : "Al día"}
                     </div>
                   </div>
                   <div
@@ -3750,14 +4210,6 @@ const StockSalesModule: React.FC<Props> = ({
                         : activeClientAccount.sales.length > 0
                           ? "Todo entregado"
                           : "Sin ventas"}
-                    </div>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-sky-50/70 border border-sky-200">
-                    <div className="text-[9px] font-black uppercase text-sky-700">
-                      Presupuestos
-                    </div>
-                    <div className="text-sm font-black font-mono text-sky-800">
-                      {activeClientAccount.budgets.length}
                     </div>
                   </div>
                 </div>
@@ -3809,6 +4261,9 @@ const StockSalesModule: React.FC<Props> = ({
                     <div className="space-y-3">
                       {activeClientAccount.sales.map((sale) => {
                         const delStatus = computeSaleDeliveryStatus(sale);
+                        const payStatus = computeSalePaymentStatus(sale);
+                        const paidAmt = getSalePaidAmount(sale);
+                        const pendBal = getSalePendingBalance(sale);
                         const linkedNCs = activeClientAccount.creditNotes.filter(
                           (nc) =>
                             nc.relatedSaleId === sale.id ||
@@ -3826,6 +4281,24 @@ const StockSalesModule: React.FC<Props> = ({
                                 </span>
                                 <span className="text-[11px] text-slate-500 font-medium">
                                   {new Date(sale.createdAt).toLocaleString("es-AR")}
+                                </span>
+                                <span
+                                  className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                    pendBal > 0.01
+                                      ? payStatus === "parcial"
+                                        ? "bg-amber-100 text-amber-800 border border-amber-300"
+                                        : "bg-rose-100 text-rose-800 border border-rose-300"
+                                      : sale.paymentMethod === "transferencia"
+                                        ? "bg-sky-100 text-sky-800"
+                                        : "bg-emerald-100 text-emerald-800"
+                                  }`}
+                                >
+                                  <Wallet size={10} />
+                                  {pendBal > 0.01
+                                    ? payStatus === "parcial"
+                                      ? `Pago Parcial · Debe $${pendBal.toLocaleString("es-AR")}`
+                                      : `En Cuenta · Debe $${pendBal.toLocaleString("es-AR")}`
+                                    : `${getPaymentMethodLabel(sale.paymentMethod)} · Pagado`}
                                 </span>
                                 <span
                                   className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
@@ -3859,6 +4332,15 @@ const StockSalesModule: React.FC<Props> = ({
                                 <span className="font-mono font-black text-sm text-slate-900 mr-2">
                                   ${sale.total.toLocaleString("es-AR")}
                                 </span>
+                                {pendBal > 0.01 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentModalForSale(sale)}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black uppercase inline-flex items-center gap-1"
+                                  >
+                                    <Banknote size={11} /> Registrar Pago
+                                  </button>
+                                )}
                                 {delStatus !== "entregado" && (
                                   <button
                                     type="button"
@@ -3970,6 +4452,52 @@ const StockSalesModule: React.FC<Props> = ({
                                     )}
                                   </div>
                                 ))}
+                              </div>
+                            )}
+
+                            {((sale.payments && sale.payments.length > 0) ||
+                              sale.paymentMethod === "cuenta_corriente") && (
+                              <div className="bg-indigo-50/40 px-3.5 py-2 border-t border-slate-100 space-y-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-[9px] font-black uppercase text-indigo-700">
+                                    Registro de Pagos ({getPaymentMethodLabel(sale.paymentMethod)}):
+                                  </span>
+                                  <span className="text-[10px] font-mono font-bold text-slate-600">
+                                    Abonado: ${paidAmt.toLocaleString("es-AR")}
+                                    {pendBal > 0.01 && (
+                                      <span className="text-rose-700 font-black ml-2">
+                                        · Saldo: ${pendBal.toLocaleString("es-AR")}
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                {sale.payments && sale.payments.length > 0 ? (
+                                  sale.payments.map((pay) => (
+                                    <div
+                                      key={pay.id}
+                                      className="text-[11px] text-slate-600 flex flex-wrap items-center gap-2"
+                                    >
+                                      <span className="font-mono text-[10px] text-slate-400">
+                                        {new Date(pay.date).toLocaleString("es-AR")}
+                                      </span>
+                                      <span className="font-mono font-black text-indigo-700">
+                                        +${pay.amount.toLocaleString("es-AR")}
+                                      </span>
+                                      <span className="px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[9px] font-black uppercase text-slate-700">
+                                        {pay.method === "transferencia"
+                                          ? "Transferencia"
+                                          : "Efectivo"}
+                                      </span>
+                                      {pay.note && (
+                                        <span className="text-slate-400">— {pay.note}</span>
+                                      )}
+                                    </div>
+                                  ))
+                                ) : (
+                                  <div className="text-[11px] text-rose-700 font-semibold">
+                                    Sin pagos registrados aún (cargado a cuenta corriente).
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -4134,10 +4662,24 @@ const StockSalesModule: React.FC<Props> = ({
                         date: s.createdAt,
                         type: "venta" as const,
                         title: `Venta ${s.saleNumber}`,
-                        detail: `${s.items.length} ítem(s) · Entrega: ${computeSaleDeliveryStatus(s).toUpperCase()}${s.discountPercentage > 0 ? ` · Desc. ${s.discountPercentage}%` : ""}`,
+                        detail: `${s.items.length} ítem(s) · ${getPaymentMethodLabel(s.paymentMethod)} · Entrega: ${computeSaleDeliveryStatus(s).toUpperCase()}${s.discountPercentage > 0 ? ` · Desc. ${s.discountPercentage}%` : ""}`,
                         amount: `+$${s.total.toLocaleString("es-AR")}`,
-                        badgeClass: "bg-emerald-100 text-emerald-700",
+                        badgeClass:
+                          s.paymentMethod === "cuenta_corriente"
+                            ? "bg-rose-100 text-rose-700"
+                            : "bg-emerald-100 text-emerald-700",
                       })),
+                      ...activeClientAccount.sales.flatMap((s) =>
+                        (s.payments || []).map((p) => ({
+                          id: `tl_pay_${p.id}`,
+                          date: p.date,
+                          type: "pago" as const,
+                          title: `Pago de ${s.saleNumber}`,
+                          detail: `${p.method === "transferencia" ? "Transferencia" : "Efectivo"}${p.note ? ` · ${p.note}` : ""}`,
+                          amount: `$${p.amount.toLocaleString("es-AR")}`,
+                          badgeClass: "bg-indigo-100 text-indigo-800",
+                        })),
+                      ),
                       ...activeClientAccount.sales.flatMap((s) =>
                         (s.deliveries || []).map((d) => ({
                           id: `tl_del_${d.id}`,
@@ -4181,11 +4723,13 @@ const StockSalesModule: React.FC<Props> = ({
                               >
                                 {ev.type === "venta"
                                   ? "Venta"
-                                  : ev.type === "entrega"
-                                    ? "Entrega"
-                                    : ev.type === "nc"
-                                      ? "NC / Cambio"
-                                      : "Presupuesto"}
+                                  : ev.type === "pago"
+                                    ? "Pago"
+                                    : ev.type === "entrega"
+                                      ? "Entrega"
+                                      : ev.type === "nc"
+                                        ? "NC / Cambio"
+                                        : "Presupuesto"}
                               </span>
                               <span className="font-bold text-slate-900">
                                 {ev.title}
@@ -4280,6 +4824,7 @@ const StockSalesModule: React.FC<Props> = ({
                       <th className="p-3">Comprobante</th>
                       <th className="p-3">Fecha</th>
                       <th className="p-3">Cliente</th>
+                      <th className="p-3">Pago / Saldo</th>
                       <th className="p-3">Entrega</th>
                       <th className="p-3">Ítems</th>
                       <th className="p-3 text-right">Total</th>
@@ -4289,6 +4834,8 @@ const StockSalesModule: React.FC<Props> = ({
                   <tbody className="divide-y divide-slate-100">
                     {confirmedSales.map((sale) => {
                       const delStatus = computeSaleDeliveryStatus(sale);
+                      const payStatus = computeSalePaymentStatus(sale);
+                      const pendBal = getSalePendingBalance(sale);
                       return (
                         <tr key={sale.id} className="hover:bg-slate-50">
                           <td className="p-3 font-mono font-black text-sky-700">
@@ -4308,6 +4855,23 @@ const StockSalesModule: React.FC<Props> = ({
                             >
                               {sale.clientName}
                             </button>
+                          </td>
+                          <td className="p-3">
+                            <span
+                              className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                                pendBal > 0.01
+                                  ? payStatus === "parcial"
+                                    ? "bg-amber-100 text-amber-800"
+                                    : "bg-rose-100 text-rose-800"
+                                  : sale.paymentMethod === "transferencia"
+                                    ? "bg-sky-100 text-sky-800"
+                                    : "bg-emerald-100 text-emerald-700"
+                              }`}
+                            >
+                              {pendBal > 0.01
+                                ? `Debe $${pendBal.toLocaleString("es-AR")}`
+                                : getPaymentMethodLabel(sale.paymentMethod)}
+                            </span>
                           </td>
                           <td className="p-3">
                             <span
@@ -4334,6 +4898,15 @@ const StockSalesModule: React.FC<Props> = ({
                           </td>
                           <td className="p-3 text-right">
                             <div className="flex items-center justify-end gap-1.5">
+                              {pendBal > 0.01 && (
+                                <button
+                                  onClick={() => openPaymentModalForSale(sale)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-600 text-indigo-700 hover:text-white text-[10px] font-black uppercase inline-flex items-center gap-1 transition-colors"
+                                  title="Registrar pago de saldo pendiente"
+                                >
+                                  <Banknote size={12} /> Cobrar
+                                </button>
+                              )}
                               {delStatus !== "entregado" && (
                                 <button
                                   onClick={() => openDeliveryModal(sale)}
@@ -5739,6 +6312,181 @@ const StockSalesModule: React.FC<Props> = ({
                 className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
               >
                 {isSavingDelivery ? "Guardando..." : "Confirmar Entrega"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* ==================== MODAL REGISTRAR PAGO / COBRAR CUENTA ==================== */}
+      {paymentModalOpen && paymentModalPendingSales.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmPaymentSubmit}
+            className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-slate-200 space-y-4 animate-in zoom-in-95 duration-200"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <Banknote size={18} className="text-indigo-600" />
+                <div>
+                  <h3 className="text-sm font-black uppercase tracking-widest text-slate-900">
+                    Registrar Pago de Cuenta
+                  </h3>
+                  <div className="text-[11px] font-bold text-slate-500">
+                    Cliente:{" "}
+                    {paymentModalAccount?.name ||
+                      paymentModalPendingSales[0]?.clientName}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentModalOpen(false)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {paymentModalAccount && paymentModalPendingSales.length > 1 && (
+              <div>
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Aplicar Pago a:
+                </label>
+                <select
+                  value={paymentModalTargetSaleId}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setPaymentModalTargetSaleId(val);
+                    if (val === "__DISTRIBUTE__") {
+                      const sumPend = paymentModalPendingSales.reduce(
+                        (s, it) => s + getSalePendingBalance(it),
+                        0,
+                      );
+                      setPaymentModalAmount(
+                        String(
+                          Math.min(
+                            Math.round(sumPend * 100) / 100,
+                            paymentModalAccount.pendingDebt || sumPend,
+                          ),
+                        ),
+                      );
+                    } else {
+                      const chosen = paymentModalPendingSales.find(
+                        (it) => it.id === val,
+                      );
+                      if (chosen) {
+                        setPaymentModalAmount(
+                          String(getSalePendingBalance(chosen)),
+                        );
+                      }
+                    }
+                  }}
+                  className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-slate-800"
+                >
+                  <option value="__DISTRIBUTE__">
+                    Todas las ventas pendientes (Saldo: $
+                    {paymentModalAccount.pendingDebt.toLocaleString("es-AR")})
+                  </option>
+                  {paymentModalPendingSales.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.saleNumber} ({new Date(s.createdAt).toLocaleDateString("es-AR")})
+                      {" · "}Debe ${getSalePendingBalance(s).toLocaleString("es-AR")}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Medio de Pago
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalMethod("efectivo")}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-black uppercase inline-flex items-center justify-center gap-2 transition-all ${
+                    paymentModalMethod === "efectivo"
+                      ? "bg-emerald-600 text-white border-emerald-700 shadow-xs"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <Banknote size={15} /> Efectivo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaymentModalMethod("transferencia")}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-black uppercase inline-flex items-center justify-center gap-2 transition-all ${
+                    paymentModalMethod === "transferencia"
+                      ? "bg-sky-600 text-white border-sky-700 shadow-xs"
+                      : "bg-slate-50 text-slate-600 border-slate-200 hover:bg-slate-100"
+                  }`}
+                >
+                  <CreditCard size={15} /> Transferencia
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between">
+                <label className="text-[9px] font-black uppercase text-slate-400">
+                  Monto a Abonar ($)
+                </label>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPaymentModalAmount(String(paymentModalMaxAmount))
+                  }
+                  className="text-[10px] font-black uppercase text-indigo-600 hover:underline"
+                >
+                  Saldo Total: ${paymentModalMaxAmount.toLocaleString("es-AR")}
+                </button>
+              </div>
+              <input
+                type="number"
+                step="any"
+                min="0.01"
+                max={paymentModalMaxAmount}
+                required
+                value={paymentModalAmount}
+                onChange={(e) => setPaymentModalAmount(e.target.value)}
+                className="mt-1 w-full bg-indigo-50 border border-indigo-300 rounded-xl px-3 py-2.5 text-base font-mono font-black text-indigo-900"
+              />
+              <p className="text-[10px] text-slate-500 mt-1">
+                Puedes ingresar un pago parcial o cancelar el saldo completo.
+              </p>
+            </div>
+
+            <div>
+              <label className="text-[9px] font-black uppercase text-slate-400">
+                Observación / Comprobante Transferencia
+              </label>
+              <input
+                type="text"
+                value={paymentModalNote}
+                onChange={(e) => setPaymentModalNote(e.target.value)}
+                placeholder="Ej: Transferencia Mercado Pago / Recibo caja"
+                className="mt-1 w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold"
+              />
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPaymentModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-black uppercase"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  isSavingPayment || (Number(paymentModalAmount) || 0) <= 0
+                }
+                className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-xs font-black uppercase shadow-md"
+              >
+                {isSavingPayment ? "Guardando..." : "Confirmar Pago"}
               </button>
             </div>
           </form>

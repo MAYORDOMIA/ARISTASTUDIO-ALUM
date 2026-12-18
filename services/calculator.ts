@@ -11,6 +11,8 @@ import {
   QuoteItem,
   QuoteItemBreakdown,
   MeasurementModule,
+  PocketSlidingConfig,
+  RecipeProfile,
 } from "../types";
 import {
   filterDVHProfiles,
@@ -132,7 +134,7 @@ export interface AssembledMosquiteroSpec {
   mosqCount: number;
 }
 
-export const isMosquiteroRecipe = (r?: ProductRecipe | null): boolean => {
+export const isMosquiteroRecipe = (r?: Partial<ProductRecipe> | null): boolean => {
   if (!r) return false;
   if (r.complementCategory && r.complementCategory !== "mosquitero") {
     return false;
@@ -291,6 +293,557 @@ export const getBaseRecipeMosquiteroSpec = (
     hasBaseDiscountsH,
     hasBaseDiscounts: hasBaseDiscountsW || hasBaseDiscountsH,
     mosqCount,
+  };
+};
+
+export const roundPocketMm = (val: number): number => {
+  const n = Number(val || 0);
+  if (!Number.isFinite(n)) return 0;
+  return Math.round((n + Number.EPSILON) * 10) / 10;
+};
+
+export const formatPocketMm = (val: number): string => {
+  const r = roundPocketMm(val);
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+};
+
+export interface PocketSlidingSpecs {
+  active: boolean;
+  vanoW: number;
+  numLeaves: number;
+  frameJambMm: number;
+  leftEnabled: boolean;
+  rightEnabled: boolean;
+  leftOverlapMm: number;
+  rightOverlapMm: number;
+  leftPocketLeaves: 1 | 2;
+  rightPocketLeaves: 1 | 2;
+  eliminatedJambsCount: number;
+  recoveredJambMm: number;
+  totalWallOverlapMm: number;
+  totalAdditionMm: number;
+  deltaPerLeafMm: number;
+  singleLeafExtensionMm: number;
+  leftPocketWidthMm: number;
+  rightPocketWidthMm: number;
+  totalFrameExtensionMm: number;
+  frameExtendedW: number;
+  coveredWidthMm: number;
+  standardBarLengthMm: number;
+  maxFrameCutMm: number;
+  exceedsBarLength: boolean;
+}
+
+export const getSlidingLeavesCount = (recipe?: Partial<ProductRecipe>): number => {
+  if (!recipe) return 1;
+  if (recipe.leaves && Number(recipe.leaves) > 0) return Number(recipe.leaves);
+  const vt = (recipe.visualType || "").toLowerCase();
+  const text = `${recipe.name || ""} ${recipe.type || ""} ${vt}`.toLowerCase();
+  if (vt.includes("sliding_6") || vt.includes("corrediza_6") || text.includes("6h") || text.includes("6 hojas")) return 6;
+  if (vt.includes("sliding_4") || vt.includes("corrediza_4") || text.includes("4h") || text.includes("4 hojas") || vt.includes("four")) return 4;
+  if (vt.includes("sliding_3") || vt.includes("corrediza_3") || text.includes("3h") || text.includes("3 hojas") || vt.includes("triple")) return 3;
+  if (vt.includes("sliding_1") || vt.includes("corrediza_1") || text.includes("1h") || text.includes("1 hoja")) return 1;
+  if (vt.includes("guillotin") || text.includes("guillotin")) return 2;
+  if (vt.includes("sliding") || vt.includes("corrediz")) return 2;
+  if (vt.includes("double") || vt.includes("doble") || text.includes("2h")) return 2;
+  return 1;
+};
+
+export const isSlidingPocketCompatibleRecipe = (recipe?: Partial<ProductRecipe>): boolean => {
+  if (!recipe) return false;
+  if (isMosquiteroRecipe(recipe)) return false;
+  const vt = (recipe.visualType || "").toLowerCase();
+  const name = (recipe.name || "").toLowerCase();
+  const type = (recipe.type || "").toLowerCase();
+  if (vt.includes("guillotin") || name.includes("guillotin")) return false;
+  if (vt === "mampara_vidrio_corrediza") return false;
+  const isSliding =
+    vt.includes("sliding") ||
+    vt.includes("corrediz") ||
+    type.includes("corrediz") ||
+    name.includes("corrediz");
+  if (!isSliding) return false;
+  return getSlidingLeavesCount(recipe) >= 1;
+};
+
+export const isPocketEliminableFrameJamb = (
+  rp: { role?: string; formula?: string; profileId?: string },
+): boolean => {
+  const role = (rp.role || "").toLowerCase();
+  const formula = (rp.formula || "").toUpperCase();
+  const usesH = formula.includes("H");
+  const usesW = formula.includes("W");
+  if (!usesH || usesW) return false;
+  if (
+    role.includes("hoja") ||
+    role.includes("parante") ||
+    role.includes("cruce") ||
+    role.includes("encuentro") ||
+    role.includes("zoc") ||
+    role.includes("zócalo") ||
+    role.includes("zocalo") ||
+    role.includes("cabe") ||
+    role.includes("dintel") ||
+    role.includes("umbra") ||
+    role.includes("contra") ||
+    role.includes("mosq") ||
+    role.includes("trave")
+  ) {
+    return false;
+  }
+  return (
+    role.includes("jamba") ||
+    role.includes("lateral") ||
+    role.includes("marco") ||
+    role.includes("premarco")
+  );
+};
+
+export const isPocketHorizontalFrameRail = (
+  rp: { role?: string; formula?: string },
+): boolean => {
+  const role = (rp.role || "").toLowerCase();
+  const formula = (rp.formula || "").toUpperCase();
+  if (!formula.includes("W")) return false;
+  if (
+    role.includes("hoja") ||
+    role.includes("zoc") ||
+    role.includes("zócalo") ||
+    role.includes("zocalo") ||
+    role.includes("contra") ||
+    role.includes("mosq") ||
+    role.includes("encuentro") ||
+    role.includes("cruce") ||
+    role.includes("parante") ||
+    role.includes("trave")
+  ) {
+    return false;
+  }
+  return (
+    role.includes("marco") ||
+    role.includes("premarco") ||
+    role.includes("dintel") ||
+    role.includes("umbral") ||
+    role.includes("superior") ||
+    role.includes("inferior") ||
+    role.includes("riel") ||
+    role.includes("guia") ||
+    role.includes("guía")
+  );
+};
+
+export const isPocketHorizontalLeafProfile = (
+  rp: { role?: string; formula?: string },
+): boolean => {
+  const role = (rp.role || "").toLowerCase();
+  const formula = (rp.formula || "").toUpperCase();
+  if (!formula.includes("W")) return false;
+  if (isPocketHorizontalFrameRail(rp)) return false;
+  return (
+    role.includes("zoc") ||
+    role.includes("zócalo") ||
+    role.includes("zocalo") ||
+    role.includes("cabezal") ||
+    role.includes("hoja") ||
+    role.includes("contra") ||
+    role.includes("mosq") ||
+    role.includes("trave")
+  );
+};
+
+export const detectRecipeFrameJambMm = (
+  recipe?: Partial<ProductRecipe>,
+): number => {
+  const raw = recipe?.jamba_1_lado_mm ?? recipe?.jamba1LadoMm ?? 0;
+  const parsed = Number(raw);
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    return roundPocketMm(parsed);
+  }
+  return 0;
+};
+
+export const resolvePocketSlidingSpecs = (
+  recipe: Partial<ProductRecipe> | undefined,
+  vanoW: number,
+  modH: number,
+  pocketSliding?: PocketSlidingConfig,
+  profiles: AluminumProfile[] = [],
+  effectiveAlt?: "A" | "B",
+): PocketSlidingSpecs => {
+  const numLeaves = Math.max(1, getSlidingLeavesCount(recipe));
+  const safeVanoW = roundPocketMm(Math.max(0, Number(vanoW || 0)));
+  const frameJambMm = detectRecipeFrameJambMm(recipe);
+
+  // Detectar largo estándar de barra en mm para umbrales/dinteles de la línea
+  const frameRailRps = (recipe?.profiles || []).filter((rp) => {
+    if (effectiveAlt && rp.alternative && rp.alternative !== effectiveAlt) return false;
+    return isPocketHorizontalFrameRail(rp);
+  });
+  let standardBarLengthMm = 6000;
+  if (frameRailRps.length > 0 && profiles.length > 0) {
+    const detectedBars = frameRailRps
+      .map((rp) => {
+        const p = profiles.find((prof) => prof.id === rp.profileId);
+        if (!p || !p.barLength) return 0;
+        const bl = Number(p.barLength);
+        return bl > 100 ? bl : bl * 1000;
+      })
+      .filter((b) => b > 0);
+    if (detectedBars.length > 0) {
+      standardBarLengthMm = Math.min(...detectedBars);
+    }
+  }
+
+  if (
+    !pocketSliding?.enabled ||
+    !isSlidingPocketCompatibleRecipe(recipe) ||
+    (!pocketSliding.leftEnabled && !pocketSliding.rightEnabled)
+  ) {
+    return {
+      active: false,
+      vanoW: safeVanoW,
+      numLeaves,
+      frameJambMm,
+      leftEnabled: false,
+      rightEnabled: false,
+      leftOverlapMm: 0,
+      rightOverlapMm: 0,
+      leftPocketLeaves: 1,
+      rightPocketLeaves: 1,
+      eliminatedJambsCount: 0,
+      recoveredJambMm: 0,
+      totalWallOverlapMm: 0,
+      totalAdditionMm: 0,
+      deltaPerLeafMm: 0,
+      singleLeafExtensionMm: roundPocketMm(safeVanoW / numLeaves),
+      leftPocketWidthMm: 0,
+      rightPocketWidthMm: 0,
+      totalFrameExtensionMm: 0,
+      frameExtendedW: safeVanoW,
+      coveredWidthMm: safeVanoW,
+      standardBarLengthMm,
+      maxFrameCutMm: safeVanoW,
+      exceedsBarLength: false,
+    };
+  }
+
+  const leftEnabled = Boolean(pocketSliding.leftEnabled);
+  const rightEnabled = Boolean(pocketSliding.rightEnabled);
+  const leftOverlapMm = leftEnabled
+    ? roundPocketMm(Math.max(0, Number(pocketSliding.leftOverlapMm || 0)))
+    : 0;
+  const rightOverlapMm = rightEnabled
+    ? roundPocketMm(Math.max(0, Number(pocketSliding.rightOverlapMm || 0)))
+    : 0;
+  const leftPocketLeaves: 1 | 2 = pocketSliding.leftPocketLeaves === 2 ? 2 : 1;
+  const rightPocketLeaves: 1 | 2 = pocketSliding.rightPocketLeaves === 2 ? 2 : 1;
+
+  const activePocketSidesCount = (leftEnabled ? 1 : 0) + (rightEnabled ? 1 : 0);
+  const recupIzq = leftEnabled ? frameJambMm + leftOverlapMm : 0;
+  const recupDer = rightEnabled ? frameJambMm + rightOverlapMm : 0;
+  const recoveredJambMm = roundPocketMm(activePocketSidesCount * frameJambMm);
+  const totalWallOverlapMm = roundPocketMm(leftOverlapMm + rightOverlapMm);
+  const totalAdditionMm = roundPocketMm(recupIzq + recupDer);
+  const deltaPerLeafMm = roundPocketMm(totalAdditionMm / numLeaves);
+
+  // Ancho estándar del zócalo/cabezal (o hoja horizontal) de la receta para estimar extensión del riel en bolsillo
+  let zocaloStandardMm = safeVanoW / numLeaves;
+  const zocaloRp =
+    (recipe?.profiles || []).find((rp) => {
+      if (effectiveAlt && rp.alternative && rp.alternative !== effectiveAlt) return false;
+      const role = (rp.role || "").toLowerCase();
+      return (
+        (role.includes("zoc") || role.includes("zócalo") || role.includes("zocalo") || role.includes("cabezal")) &&
+        !isPocketHorizontalFrameRail(rp) &&
+        (rp.formula || "").toUpperCase().includes("W")
+      );
+    }) ||
+    (recipe?.profiles || []).find((rp) => {
+      if (effectiveAlt && rp.alternative && rp.alternative !== effectiveAlt) return false;
+      const role = (rp.role || "").toLowerCase();
+      return (
+        isPocketHorizontalLeafProfile(rp) &&
+        !role.includes("contra") &&
+        !role.includes("mosq") &&
+        !role.includes("trave")
+      );
+    });
+  if (zocaloRp) {
+    const evaluated = evaluateFormula(zocaloRp.formula, safeVanoW, modH, 1, 1);
+    if (evaluated > 0) zocaloStandardMm = evaluated;
+  }
+
+  const singleLeafExtensionMm = roundPocketMm(Math.max(0, zocaloStandardMm + deltaPerLeafMm));
+  const leftPocketWidthMm = leftEnabled
+    ? roundPocketMm(singleLeafExtensionMm * leftPocketLeaves)
+    : 0;
+  const rightPocketWidthMm = rightEnabled
+    ? roundPocketMm(singleLeafExtensionMm * rightPocketLeaves)
+    : 0;
+  const totalFrameExtensionMm = roundPocketMm(leftPocketWidthMm + rightPocketWidthMm);
+  const frameExtendedW = roundPocketMm(safeVanoW + totalFrameExtensionMm);
+
+  let maxFrameCutMm = frameExtendedW;
+  if (frameRailRps.length > 0) {
+    const cuts = frameRailRps.map((rp) =>
+      roundPocketMm(evaluateFormula(rp.formula, safeVanoW, modH, 1, 1) + totalFrameExtensionMm),
+    );
+    maxFrameCutMm = Math.max(...cuts, 0);
+  }
+  const exceedsBarLength = maxFrameCutMm > standardBarLengthMm;
+
+  return {
+    active: true,
+    vanoW: safeVanoW,
+    numLeaves,
+    frameJambMm,
+    leftEnabled,
+    rightEnabled,
+    leftOverlapMm,
+    rightOverlapMm,
+    leftPocketLeaves,
+    rightPocketLeaves,
+    eliminatedJambsCount: activePocketSidesCount,
+    recoveredJambMm,
+    totalWallOverlapMm,
+    totalAdditionMm,
+    deltaPerLeafMm,
+    singleLeafExtensionMm,
+    leftPocketWidthMm,
+    rightPocketWidthMm,
+    totalFrameExtensionMm,
+    frameExtendedW,
+    coveredWidthMm: roundPocketMm(safeVanoW + totalWallOverlapMm),
+    standardBarLengthMm,
+    maxFrameCutMm,
+    exceedsBarLength,
+  };
+};
+
+// Las jambas verticales NUNCA se eliminan en el sistema bolsillo: permanecen en ambos extremos dentro del muro
+export const createPocketJambQtyResolver = (_specs: PocketSlidingSpecs) => {
+  return (_rp: { role?: string; formula?: string; profileId?: string }, rawQty: number): number => {
+    return Number(rawQty || 0);
+  };
+};
+
+export const isCentralStileRoleOrDetail = (
+  role?: string,
+  detail?: string,
+): boolean => {
+  const r = (role || "").toLowerCase();
+  const d = (detail || "").toLowerCase();
+  if (
+    r.includes("marco") ||
+    r.includes("jamba") ||
+    r.includes("dintel") ||
+    r.includes("umbral") ||
+    r.includes("zoc") ||
+    r.includes("zócalo") ||
+    r.includes("zocalo") ||
+    r.includes("cabezal") ||
+    r.includes("contra") ||
+    r.includes("tapa")
+  ) {
+    return false;
+  }
+  const combined = `${r} ${d}`;
+  return (
+    combined.includes("parante central") ||
+    combined.includes("central") ||
+    combined.includes("cruce") ||
+    combined.includes("encuentro")
+  );
+};
+
+export const resolvePocketProfileDefinition = (
+  rp: { profileId: string; role?: string; formula?: string; alternative?: "A" | "B" },
+  specs: PocketSlidingSpecs,
+  recipe: Partial<ProductRecipe> | undefined,
+  profiles: AluminumProfile[],
+  effectiveAlt?: "A" | "B",
+): AluminumProfile | undefined => {
+  const baseProf = profiles.find((p) => p.id === rp.profileId);
+  if (!specs.active || specs.numLeaves !== 1) return baseProf;
+  if (!isCentralStileRoleOrDetail(rp.role, baseProf?.detail)) return baseProf;
+
+  const recipeMatchRp = (recipe?.profiles || []).find((cand) => {
+    if (effectiveAlt && cand.alternative && cand.alternative !== effectiveAlt) return false;
+    const cRole = (cand.role || "").toLowerCase();
+    const cProf = profiles.find((p) => p.id === cand.profileId);
+    if (isCentralStileRoleOrDetail(cand.role, cProf?.detail)) return false;
+    if (
+      cRole.includes("marco") ||
+      cRole.includes("jamba") ||
+      cRole.includes("dintel") ||
+      cRole.includes("umbral") ||
+      cRole.includes("zoc") ||
+      cRole.includes("zócalo") ||
+      cRole.includes("zocalo") ||
+      cRole.includes("cabezal") ||
+      cRole.includes("contra") ||
+      cRole.includes("tapa")
+    ) {
+      return false;
+    }
+    const cDetail = (cProf?.detail || "").toLowerCase();
+    return (
+      Boolean(cProf) &&
+      (cRole.includes("lateral") ||
+        cRole.includes("parante") ||
+        cRole.includes("hoja") ||
+        cDetail.includes("parante lateral") ||
+        cDetail.includes("lateral"))
+    );
+  });
+  if (recipeMatchRp) {
+    const found = profiles.find((p) => p.id === recipeMatchRp.profileId);
+    if (found) return found;
+  }
+
+  const normalizeText = (val: string) =>
+    val
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase();
+  const lineTokens = normalizeText(recipe?.line || "")
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && !["linea", "aluar", "serie", "sistema"].includes(t));
+  const baseCodePrefix = normalizeText(baseProf?.code || "").slice(0, 2);
+
+  const isLateralCandidate = (p: AluminumProfile, strictParante: boolean) => {
+    const d = normalizeText(p.detail || "");
+    const excluded =
+      d.includes("central") ||
+      d.includes("cruce") ||
+      d.includes("encuentro") ||
+      d.includes("marco") ||
+      d.includes("jamba");
+    if (excluded) return false;
+    if (strictParante) {
+      return d.includes("parante lateral") || (d.includes("parante") && d.includes("lateral"));
+    }
+    return d.includes("hoja") && d.includes("lateral");
+  };
+
+  const scoreLineAffinity = (p: AluminumProfile) => {
+    const combined = normalizeText(`${p.detail || ""} ${p.code || ""}`);
+    let score = 0;
+    for (const token of lineTokens) {
+      if (combined.includes(token)) score += 2;
+    }
+    if (baseCodePrefix && normalizeText(p.code || "").startsWith(baseCodePrefix)) {
+      score += 1;
+    }
+    return score;
+  };
+
+  const pickBestCandidate = (candidates: AluminumProfile[]) => {
+    if (candidates.length === 0) return undefined;
+    if (lineTokens.length === 0 && !baseCodePrefix) return candidates[0];
+    const ranked = [...candidates].sort((a, b) => scoreLineAffinity(b) - scoreLineAffinity(a));
+    return scoreLineAffinity(ranked[0]) > 0 ? ranked[0] : candidates[0];
+  };
+
+  const catalogMatch =
+    pickBestCandidate(profiles.filter((p) => isLateralCandidate(p, true))) ||
+    pickBestCandidate(profiles.filter((p) => isLateralCandidate(p, false)));
+
+  return catalogMatch || baseProf;
+};
+
+export const evaluatePocketProfileCut = (
+  rp: { role?: string; formula?: string },
+  specs: PocketSlidingSpecs,
+  modH: number,
+  cols: number = 1,
+  rows: number = 1,
+): number => {
+  const formula = rp.formula || "";
+  const standardCut = evaluateFormula(formula, specs.vanoW, modH, cols, rows);
+  if (!specs.active) return standardCut;
+  if (!formula.toUpperCase().includes("W")) return roundPocketMm(standardCut);
+  if (isPocketHorizontalFrameRail(rp)) {
+    return roundPocketMm(standardCut + specs.totalFrameExtensionMm);
+  }
+  if (isPocketHorizontalLeafProfile(rp)) {
+    return roundPocketMm(standardCut + specs.deltaPerLeafMm);
+  }
+  return roundPocketMm(standardCut);
+};
+
+export const resolvePocketAccessoryBaseWidth = (
+  accDetailOrCode: string,
+  formula: string | undefined,
+  vanoW: number,
+  specs: PocketSlidingSpecs,
+): number => {
+  if (!specs.active || !formula || !formula.toUpperCase().includes("W")) return vanoW;
+  const lower = accDetailOrCode.toLowerCase();
+  if (
+    lower.includes("marco") ||
+    lower.includes("riel") ||
+    lower.includes("dintel") ||
+    lower.includes("umbral") ||
+    lower.includes("guia") ||
+    lower.includes("guía")
+  ) {
+    return specs.frameExtendedW;
+  }
+  return roundPocketMm(vanoW + specs.totalAdditionMm);
+};
+
+export const computePocketLeafPreviewMetrics = (
+  recipe: Partial<ProductRecipe> | undefined,
+  vanoW: number,
+  modH: number,
+  pocketSliding: PocketSlidingConfig | undefined,
+  profiles: AluminumProfile[] = [],
+  effectiveAlt?: "A" | "B",
+  isDVH: boolean = false,
+) => {
+  const specs = resolvePocketSlidingSpecs(recipe, vanoW, modH, pocketSliding, profiles, effectiveAlt);
+  const zocaloRp =
+    (recipe?.profiles || []).find((rp) => {
+      if (effectiveAlt && rp.alternative && rp.alternative !== effectiveAlt) return false;
+      const role = (rp.role || "").toLowerCase();
+      return (
+        (role.includes("zoc") || role.includes("zócalo") || role.includes("zocalo") || role.includes("cabezal")) &&
+        !isPocketHorizontalFrameRail(rp) &&
+        (rp.formula || "").toUpperCase().includes("W")
+      );
+    }) ||
+    (recipe?.profiles || []).find((rp) => {
+      if (effectiveAlt && rp.alternative && rp.alternative !== effectiveAlt) return false;
+      const role = (rp.role || "").toLowerCase();
+      return (
+        isPocketHorizontalLeafProfile(rp) &&
+        !role.includes("contra") &&
+        !role.includes("mosq") &&
+        !role.includes("trave")
+      );
+    });
+  const zocaloStandardMm = roundPocketMm(
+    zocaloRp
+      ? evaluateFormula(zocaloRp.formula, specs.vanoW, modH, 1, 1)
+      : specs.vanoW / specs.numLeaves,
+  );
+  const zocaloFinalMm = roundPocketMm(zocaloStandardMm + specs.deltaPerLeafMm);
+
+  const adjustedW = specs.vanoW - Number(recipe?.glassDeductionW || 0);
+  const adjustedH = modH - Number(recipe?.glassDeductionH || 0);
+  const leafBaseW = specs.numLeaves > 1 ? adjustedW / specs.numLeaves : adjustedW;
+  const glassFormulaW =
+    isDVH && recipe?.dvhFormulaW ? recipe.dvhFormulaW : recipe?.glassFormulaW || "W";
+  const glassStandardW = roundPocketMm(evaluateFormula(glassFormulaW, leafBaseW, adjustedH, 1, 1));
+  const glassFinalW = roundPocketMm(glassStandardW + specs.deltaPerLeafMm);
+
+  return {
+    specs,
+    zocaloStandardMm,
+    zocaloFinalMm,
+    glassStandardW,
+    glassFinalW,
   };
 };
 
@@ -476,7 +1029,9 @@ export const calculateCompositePrice = (
       mod.cols || 1,
       mod.rows || 1,
       mod.mullionProfileId,
-      mod.transomProfileId
+      mod.transomProfileId,
+      undefined,
+      mod.pocketSliding
     );
 
     totalAluCost += result.aluCost;
@@ -919,7 +1474,8 @@ export const calculateItemPrice = (
   rows: number = 1,
   mullionProfileId?: string,
   transomProfileId?: string,
-  assembledMosqSpec?: AssembledMosquiteroSpec
+  assembledMosqSpec?: AssembledMosquiteroSpec,
+  pocketSliding?: PocketSlidingConfig
 ) => {
   // Ajustar la cantidad de filas (NY) si hay travesaños personalizados (especialmente para Piel de Vidrio)
   if (transoms && transoms.length > 0 && recipe.type === "Piel de Vidrio") {
@@ -1120,9 +1676,20 @@ export const calculateItemPrice = (
 
   let processedPlainHorizontalMarcoQty = 0;
   const usedGlazingBeadIds = new Set<string>();
+  const effectiveAltForPocket = (leafAlternative || (isDVH ? "B" : "A")) as "A" | "B";
+  const pocketSpecs = assembledMosqSpec
+    ? resolvePocketSlidingSpecs(undefined, width, height, undefined, profiles, effectiveAltForPocket)
+    : resolvePocketSlidingSpecs(recipe, width, height, pocketSliding, profiles, effectiveAltForPocket);
+  const resolvePocketQty = createPocketJambQtyResolver(pocketSpecs);
 
   activeProfiles.forEach((rp) => {
-    let profile = profiles.find((p) => p.id === rp.profileId);
+    let profile = resolvePocketProfileDefinition(
+      rp,
+      pocketSpecs,
+      recipe,
+      profiles,
+      effectiveAltForPocket,
+    );
     const profileRole = (rp.role || "").toLowerCase();
 
     // Lógica de Contravidrio Dinámico
@@ -1279,8 +1846,8 @@ export const calculateItemPrice = (
         } else {
           let cutMeasure = assembledMosqSpec
             ? evaluateAssembledMosquiteroProfileCut(rp, assembledMosqSpec, cols, rows)
-            : evaluateFormula(rp.formula, width, height, cols, rows);
-          let finalQty = Number(rp.quantity || 0);
+            : evaluatePocketProfileCut(rp, pocketSpecs, height, cols, rows);
+          let finalQty = resolvePocketQty(rp, Number(rp.quantity || 0));
 
           
           // Lógica automática para Piel de Vidrio: multiplicar cantidades por modulación
@@ -1307,9 +1874,11 @@ export const calculateItemPrice = (
           }
 
           weight =
-            ((cutMeasure + Number(config.discWidth || 0)) / 1000) *
-            finalQty *
-            Number(profile.weightPerMeter || 0);
+            finalQty > 0 && cutMeasure > 0
+              ? ((cutMeasure + Number(config.discWidth || 0)) / 1000) *
+                finalQty *
+                Number(profile.weightPerMeter || 0)
+              : 0;
         }
 
         totalAluWeight += weight;
@@ -1340,13 +1909,13 @@ export const calculateItemPrice = (
       let transomCutLen = 0;
       if (pDef) {
         const formula = activeProfiles.find((rp) => rp.profileId === pDef.id)?.formula || "W";
-        transomCutLen = evaluateFormula(formula, width, height, cols, rows);
+        transomCutLen = evaluateFormula(formula, width, height, cols, rows) + (formula.toUpperCase().includes("W") ? pocketSpecs.deltaPerLeafMm : 0);
         totalAluWeight += ((transomCutLen + Number(config.discWidth || 0)) / 1000) * Number(pDef.weightPerMeter || 0);
       }
       
       // Añadir 2 contravidrios para cada travesaño (uno para cada lado/paño)
       usedGlazingBeads.forEach((gb) => {
-        const totalLen = transomCutLen > 0 ? transomCutLen : evaluateFormula("W", width, height, cols, rows);
+        const totalLen = transomCutLen > 0 ? transomCutLen : (evaluateFormula("W", width, height, cols, rows) + pocketSpecs.deltaPerLeafMm);
         totalAluWeight += (((totalLen + Number(config.discWidth || 0)) * 2) / 1000) * Number(gb.weightPerMeter || 0);
       });
     });
@@ -1414,7 +1983,9 @@ export const calculateItemPrice = (
   let leafBaseW = adjustedW;
   if (!assembledMosqSpec && (visualType.includes("sliding") || numLeaves > 1))
     leafBaseW = adjustedW / numLeaves;
-  const gW = evaluateFormula(getFormulaW(), leafBaseW, adjustedH, cols, rows);
+  const gW = roundPocketMm(
+    evaluateFormula(getFormulaW(), leafBaseW, adjustedH, cols, rows) + pocketSpecs.deltaPerLeafMm,
+  );
   const transomGlassDeduction =
     isDVH && recipe.dvhTransomGlassDeduction !== undefined
       ? Number(recipe.dvhTransomGlassDeduction)
@@ -1573,17 +2144,17 @@ export const calculateItemPrice = (
       const w = lw - Number(recipe.glassDeductionW || 0);
       if (!transoms || transoms.length === 0) {
         glassPanes.push({
-          w: getGWForCost(w),
+          w: roundPocketMm(getGWForCost(w) + pocketSpecs.deltaPerLeafMm),
           h: evaluateFormula(getFormulaH(), w, adjustedH, cols, rows),
         });
       } else {
         panesHeights.forEach((ph) =>
-          glassPanes.push({ w: getGWForCost(w), h: ph }),
+          glassPanes.push({ w: roundPocketMm(getGWForCost(w) + pocketSpecs.deltaPerLeafMm), h: ph }),
         );
       }
     });
   } else {
-    const gW = evaluateFormula(getFormulaW(), leafBaseW, adjustedH);
+    const gW = roundPocketMm(evaluateFormula(getFormulaW(), leafBaseW, adjustedH) + pocketSpecs.deltaPerLeafMm);
     const gH = evaluateFormula(getFormulaH(), adjustedW, adjustedH);
 
     const effectiveWidths = panesWidths && panesWidths.length > 0 ? panesWidths : [gW];
@@ -1665,12 +2236,20 @@ export const calculateItemPrice = (
          calcPrice = uPrice / 1000;
       }
       
+      const accDetailLower = `${acc.detail || ""} ${acc.code || ""}`.toLowerCase();
+      const accBaseW = resolvePocketAccessoryBaseWidth(
+        accDetailLower,
+        ra.formula,
+        width,
+        pocketSpecs,
+      );
+
       if (!isSpecialDVHAcc && ra.isLinear && ra.formula) {
-        const lengthMm = evaluateFormula(ra.formula, width, height, cols, rows);
+        const lengthMm = evaluateFormula(ra.formula, accBaseW, height, cols, rows);
         const totalMeters = (lengthMm / 1000) * calculatedQty;
         accCost += calcPrice * totalMeters;
       } else if (!isSpecialDVHAcc && ra.isSpaced && ra.spacingMm && ra.formula) {
-        const lengthMm = evaluateFormula(ra.formula, width, height, cols, rows);
+        const lengthMm = evaluateFormula(ra.formula, accBaseW, height, cols, rows);
         const count = Math.ceil(lengthMm / ra.spacingMm);
         accCost += calcPrice * count * (calculatedQty === 0 ? 1 : calculatedQty);
       } else {

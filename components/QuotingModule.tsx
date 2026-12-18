@@ -12,6 +12,7 @@ import {
   MeasurementModule,
   RecipeAccessory,
   QuoteItemBreakdown,
+  PocketSlidingConfig,
   isComplementaryRecipe,
 } from "../types";
 import React, {
@@ -62,11 +63,17 @@ import {
   Maximize2,
   Sparkles,
   Scissors,
+  AlertTriangle,
 } from "lucide-react";
 import {
   calculateCompositePrice,
   evaluateFormula,
   isMosquiteroRecipe,
+  resolvePocketSlidingSpecs,
+  isSlidingPocketCompatibleRecipe,
+  computePocketLeafPreviewMetrics,
+  getSlidingLeavesCount,
+  formatPocketMm,
 } from "../services/calculator"; // CONSTANTES TÉCNICAS PARA RENDERIZADO
 import {
   findDVHRecipe,
@@ -82,6 +89,10 @@ import {
 } from "../services/tapajuntasHelper";
 import { RecipeIllustrationPreview } from "./ProductRecipeEditor";
 import { ProfileImageThumb } from "./ProfileImageThumb";
+import {
+  EsquemaPlantaHojaEscindida,
+  EsquemaAlzadoHojaEscindida,
+} from "./EsquemaPlantaHojaEscindida";
 const TJ_LINE_COLOR = "rgba(15, 23, 42, 0.6)";
 export interface Segment {
   x1: number;
@@ -115,6 +126,7 @@ export const drawDetailedOpening = (
   cols: number = 1,
   rows: number = 1,
   mullions: { x: number; profileId: string }[] = [],
+  pocketSliding?: PocketSlidingConfig,
 ) => {
   if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) return;
 
@@ -1223,167 +1235,196 @@ export const drawDetailedOpening = (
       y + h,
     );
   } else {
+    const pocketSpecs = resolvePocketSlidingSpecs(
+      recipe,
+      w / Math.max(pxPerMm, 0.0001),
+      h / Math.max(pxPerMm, 0.0001),
+      pocketSliding,
+      allProfiles,
+      isDVH ? "B" : "A",
+    );
+    const leftPocketPx = pocketSpecs.active ? pocketSpecs.leftPocketWidthMm * pxPerMm : 0;
+    const rightPocketPx = pocketSpecs.active ? pocketSpecs.rightPocketWidthMm * pxPerMm : 0;
+    const frameX = x - leftPocketPx;
+    const frameW = w + leftPocketPx + rightPocketPx;
+    const hasLeftPocket = pocketSpecs.active && pocketSpecs.leftEnabled;
+    const hasRightPocket = pocketSpecs.active && pocketSpecs.rightEnabled;
+    const leftJambOuterX = hasLeftPocket ? frameX : x;
+    const rightJambOuterX = hasRightPocket ? frameX + frameW : x + w;
+
+    // Fondo de empotramiento en muro para las guías escondidas
+    if (pocketSpecs.active) {
+      const drawPocketWallZone = (zx: number, zw: number) => {
+        if (zw <= 1) return;
+        ctx.save();
+        ctx.fillStyle = "rgba(148, 163, 184, 0.14)";
+        ctx.fillRect(zx, y, zw, h);
+        ctx.beginPath();
+        ctx.rect(zx, y, zw, h);
+        ctx.clip();
+        ctx.strokeStyle = "rgba(100, 116, 139, 0.25)";
+        ctx.lineWidth = 1;
+        const step = Math.max(8, 12 * pxPerMm);
+        for (let d = -h; d < zw + h; d += step) {
+          ctx.moveTo(zx + d, y);
+          ctx.lineTo(zx + d - h * 0.5, y + h);
+        }
+        ctx.stroke();
+        ctx.restore();
+      };
+      if (hasLeftPocket && leftPocketPx > 0) drawPocketWallZone(frameX, leftPocketPx);
+      if (hasRightPocket && rightPocketPx > 0) drawPocketWallZone(x + w, rightPocketPx);
+    }
+
+    // SIEMPRE dibujar AMBAS jambas verticales (en el extremo del bolsillo si está activo, o en el borde del vano W si no)
     if (isFrame90) {
       drawProfile([
-        { x: x, y: y },
-        { x: x + frameT, y: y },
-        { x: x + frameT, y: y + h },
-        { x: x, y: y + h },
+        { x: leftJambOuterX, y: y },
+        { x: leftJambOuterX + frameT, y: y },
+        { x: leftJambOuterX + frameT, y: y + h },
+        { x: leftJambOuterX, y: y + h },
       ]);
       drawProfile([
-        { x: x + w - frameT, y: y },
-        { x: x + w, y: y },
-        { x: x + w, y: y + h },
-        { x: x + w - frameT, y: y + h },
+        { x: rightJambOuterX - frameT, y: y },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX, y: y + h },
+        { x: rightJambOuterX - frameT, y: y + h },
       ]);
+      const topLeftX = leftJambOuterX + frameT;
+      const topRightX = rightJambOuterX - frameT;
       drawProfile([
-        { x: x + frameT, y: y },
-        { x: x + w - frameT, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + frameT, y: y + frameT },
+        { x: topLeftX, y: y },
+        { x: topRightX, y: y },
+        { x: topRightX, y: y + frameT },
+        { x: topLeftX, y: y + frameT },
       ]);
       if (hasBottomFrame) {
         drawProfile([
-          { x: x + frameT, y: y + h - frameT },
-          { x: x + w - frameT, y: y + h - frameT },
-          { x: x + w - frameT, y: y + h },
-          { x: x + frameT, y: y + h },
+          { x: topLeftX, y: y + h - frameT },
+          { x: topRightX, y: y + h - frameT },
+          { x: topRightX, y: y + h },
+          { x: topLeftX, y: y + h },
         ]);
       }
     } else if (isNoDintel) {
       drawProfile([
-        { x: x, y: y },
-        { x: x + frameT, y: y + frameT },
-        { x: x + frameT, y: y + h },
-        { x: x, y: y + h },
+        { x: leftJambOuterX, y: y },
+        { x: leftJambOuterX + frameT, y: y + frameT },
+        { x: leftJambOuterX + frameT, y: y + h },
+        { x: leftJambOuterX, y: y + h },
       ]);
       drawProfile([
-        { x: x + w, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + w - frameT, y: y + h },
-        { x: x + w, y: y + h },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX - frameT, y: y + frameT },
+        { x: rightJambOuterX - frameT, y: y + h },
+        { x: rightJambOuterX, y: y + h },
       ]);
     } else if (isNoUmbral) {
       drawProfile([
-        { x: x, y: y },
-        { x: x + w, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + frameT, y: y + frameT },
+        { x: leftJambOuterX, y: y },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX - frameT, y: y + frameT },
+        { x: leftJambOuterX + frameT, y: y + frameT },
       ]);
       drawProfile([
-        { x: x, y: y },
-        { x: x + frameT, y: y + frameT },
-        { x: x + frameT, y: y + h },
-        { x: x, y: y + h },
+        { x: leftJambOuterX, y: y },
+        { x: leftJambOuterX + frameT, y: y + frameT },
+        { x: leftJambOuterX + frameT, y: y + h },
+        { x: leftJambOuterX, y: y + h },
       ]);
       drawProfile([
-        { x: x + w, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + w - frameT, y: y + h },
-        { x: x + w, y: y + h },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX - frameT, y: y + frameT },
+        { x: rightJambOuterX - frameT, y: y + h },
+        { x: rightJambOuterX, y: y + h },
       ]);
     } else {
       drawProfile([
-        { x: x, y: y },
-        { x: x + w, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + frameT, y: y + frameT },
+        { x: leftJambOuterX, y: y },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX - frameT, y: y + frameT },
+        { x: leftJambOuterX + frameT, y: y + frameT },
       ]);
       if (hasBottomFrame)
         drawProfile([
-          { x: x, y: y + h },
-          { x: x + w, y: y + h },
-          { x: x + w - frameT, y: y + h - frameT },
-          { x: x + frameT, y: y + h - frameT },
+          { x: leftJambOuterX, y: y + h },
+          { x: rightJambOuterX, y: y + h },
+          { x: rightJambOuterX - frameT, y: y + h - frameT },
+          { x: leftJambOuterX + frameT, y: y + h - frameT },
         ]);
       drawProfile([
-        { x: x, y: y },
-        { x: x + frameT, y: y + frameT },
-        { x: x + frameT, y: y + h - (hasBottomFrame ? frameT : 0) },
-        { x: x, y: y + h },
+        { x: leftJambOuterX, y: y },
+        { x: leftJambOuterX + frameT, y: y + frameT },
+        { x: leftJambOuterX + frameT, y: y + h - (hasBottomFrame ? frameT : 0) },
+        { x: leftJambOuterX, y: y + h },
       ]);
       drawProfile([
-        { x: x + w, y: y },
-        { x: x + w - frameT, y: y + frameT },
-        { x: x + w - frameT, y: y + h - (hasBottomFrame ? frameT : 0) },
-        { x: x + w, y: y + h },
+        { x: rightJambOuterX, y: y },
+        { x: rightJambOuterX - frameT, y: y + frameT },
+        { x: rightJambOuterX - frameT, y: y + h - (hasBottomFrame ? frameT : 0) },
+        { x: rightJambOuterX, y: y + h },
       ]);
     }
-    const innerX = isMamparaCorrediza ? x : x + frameT;
+    const innerX = isMamparaCorrediza
+      ? x
+      : hasLeftPocket
+        ? x - pocketSpecs.leftOverlapMm * pxPerMm
+        : x + frameT;
+    const innerRightX = isMamparaCorrediza
+      ? x + w
+      : hasRightPocket
+        ? x + w + pocketSpecs.rightOverlapMm * pxPerMm
+        : x + w - frameT;
     const innerY = y + (isNoDintel ? 0 : frameT);
-    const innerW = isMamparaCorrediza ? w : w - frameT * 2;
+    const innerW = Math.max(20, innerRightX - innerX);
     const innerH = h - (isNoDintel ? 0 : hasBottomFrame ? frameT * 2 : frameT);
     if (visualType.includes("sliding") || isMamparaCorrediza) {
-      const numLeaves = visualType.includes("sliding_3")
-        ? 3
-        : visualType.includes("sliding_4")
-          ? 4
-          : 2;
+      const numLeaves = isMamparaCorrediza
+        ? 2
+        : Math.max(1, getSlidingLeavesCount(recipe));
       const overlap = 40 * pxPerMm;
-      if (numLeaves === 3) {
-        const leafW = innerW / 3 + overlap;
-        for (let i = 0; i < 3; i++) {
-          const lx = innerX + (i * (innerW - leafW)) / 2;
-          drawLeaf(
-            lx,
-            innerY,
-            innerH,
-            leafW,
-            leafForce90,
-            leafForce90,
-            i === 0 && (extras?.mosquitero || false),
-            isMamparaCorrediza ? "mampara_sliding" : "sliding",
-            y + h,
-            i,
-            3,
-          );
-        }
-      } else if (numLeaves === 4) {
-        const leafW = innerW / 4 + overlap;
-        for (let i = 0; i < 4; i++) {
-          const lx = innerX + (i * (innerW - leafW)) / 3;
-          drawLeaf(
-            lx,
-            innerY,
-            innerH,
-            leafW,
-            leafForce90,
-            leafForce90,
-            i === 0 && (extras?.mosquitero || false),
-            isMamparaCorrediza ? "mampara_sliding" : "sliding",
-            y + h,
-            i,
-            4,
-          );
-        }
-      } else {
-        const leafW = innerW / 2 + overlap;
+      const leafW =
+        numLeaves === 1
+          ? innerW
+          : Math.min(innerW, innerW / numLeaves + overlap);
+      for (let i = 0; i < numLeaves; i++) {
+        const lx =
+          numLeaves === 1
+            ? innerX
+            : innerX + (i * (innerW - leafW)) / (numLeaves - 1);
         drawLeaf(
-          innerX,
+          lx,
           innerY,
           innerH,
           leafW,
           leafForce90,
           leafForce90,
-          extras?.mosquitero || false,
+          i === 0 && (extras?.mosquitero || false),
           isMamparaCorrediza ? "mampara_sliding" : "sliding",
           y + h,
-          0,
-          2,
+          i,
+          numLeaves,
         );
-        drawLeaf(
-          innerX + innerW - leafW,
-          innerY,
-          innerH,
-          leafW,
-          leafForce90,
-          leafForce90,
-          false,
-          isMamparaCorrediza ? "mampara_sliding" : "sliding",
-          y + h,
-          1,
-          2,
-        );
+      }
+      // Línea punteada de borde real del vano de mampostería W cuando hay bolsillo activo
+      if (pocketSpecs.active) {
+        ctx.save();
+        ctx.setLineDash([6, 4]);
+        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = "#059669";
+        if (hasLeftPocket) {
+          ctx.beginPath();
+          ctx.moveTo(x, y);
+          ctx.lineTo(x, y + h);
+          ctx.stroke();
+        }
+        if (hasRightPocket) {
+          ctx.beginPath();
+          ctx.moveTo(x + w, y);
+          ctx.lineTo(x + w, y + h);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
     } else if (visualType.includes("guillotin")) {
       const overlap = Math.min(innerH * 0.14, 24 * pxPerMm);
@@ -1766,6 +1807,7 @@ const QuotingModule: React.FC<Props> = ({
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [hasProfileThumb, setHasProfileThumb] = useState(false);
   const [isProfileImageExpanded, setIsProfileImageExpanded] = useState(false);
+  const [showPocketModal, setShowPocketModal] = useState(false);
   const [quotingMode, setQuotingMode] = useState<
     "Completa" | "Solo Marcos" | "Solo Hojas"
   >("Completa");
@@ -1773,6 +1815,7 @@ const QuotingModule: React.FC<Props> = ({
   useEffect(() => {
     setHasProfileThumb(false);
     setIsProfileImageExpanded(false);
+    setShowPocketModal(false);
   }, [editingModuleId]);
 
   const firstOpeningRecipe = useMemo(() => {
@@ -2498,21 +2541,6 @@ const QuotingModule: React.FC<Props> = ({
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const padding = 140;
-    const realW = Math.max(totalWidth, colSizes.reduce((a, b) => a + b, 0));
-    const realH = Math.max(totalHeight, rowSizes.reduce((a, b) => a + b, 0));
-    const pxPerMm = Math.min(
-      (canvas.width - padding * 2) / (realW || 1),
-      (canvas.height - padding * 2) / (realH || 1),
-    );
-    
-    // Safety guard: if pxPerMm is too small, it will cause infinite loops in mesh drawing
-    const safePxPerMm = Math.max(pxPerMm, 0.001);
-    
-    const startX = (canvas.width - totalWidth * safePxPerMm) / 2;
-    const startY = (canvas.height - totalHeight * safePxPerMm) / 2;
-    const aluColor =
-      treatments.find((t) => t.id === colorId)?.hexColor || "#334155";
     const validModules = (modules || []).filter(
       (m) => m && typeof m.x === "number" && typeof m.y === "number",
     );
@@ -2522,6 +2550,47 @@ const QuotingModule: React.FC<Props> = ({
     const currentDeduction = Number(
       cProfile?.thickness ?? couplingDeduction ?? 0,
     );
+    let maxLeftPocketMm = 0;
+    let maxRightPocketMm = 0;
+    validModules.forEach((m) => {
+      const r = recipes.find((rc) => rc.id === m.recipeId);
+      if (!m.pocketSliding?.enabled || !r) return;
+      const modIdxX = m.x - bounds.minX;
+      const modIdxY = m.y - bounds.minY;
+      const estW = isManualDim && m.width ? m.width : Number(colSizes[modIdxX] || totalWidth);
+      const estH = isManualDim && m.height ? m.height : Number(rowSizes[modIdxY] || totalHeight);
+      const ps = resolvePocketSlidingSpecs(
+        r,
+        estW,
+        estH,
+        m.pocketSliding,
+        aluminum,
+        (m.leafAlternative || (m.isDVH ? "B" : "A")) as "A" | "B",
+      );
+      if (ps.leftPocketWidthMm > maxLeftPocketMm) maxLeftPocketMm = ps.leftPocketWidthMm;
+      if (ps.rightPocketWidthMm > maxRightPocketMm) maxRightPocketMm = ps.rightPocketWidthMm;
+    });
+
+    const padding = 140;
+    const realW =
+      Math.max(totalWidth, colSizes.reduce((a, b) => a + b, 0)) +
+      maxLeftPocketMm +
+      maxRightPocketMm;
+    const realH = Math.max(totalHeight, rowSizes.reduce((a, b) => a + b, 0));
+    const pxPerMm = Math.min(
+      (canvas.width - padding * 2) / (realW || 1),
+      (canvas.height - padding * 2) / (realH || 1),
+    );
+    
+    // Safety guard: if pxPerMm is too small, it will cause infinite loops in mesh drawing
+    const safePxPerMm = Math.max(pxPerMm, 0.001);
+    
+    const startX =
+      (canvas.width - (totalWidth + maxLeftPocketMm + maxRightPocketMm) * safePxPerMm) / 2 +
+      maxLeftPocketMm * safePxPerMm;
+    const startY = (canvas.height - totalHeight * safePxPerMm) / 2;
+    const aluColor =
+      treatments.find((t) => t.id === colorId)?.hexColor || "#334155";
     const firstRecipe = recipes.find((r) => r.id === validModules[0]?.recipeId);
     const { profile: tjProfile } = resolveSelectedTapajuntasProfile(
       extras,
@@ -2807,6 +2876,7 @@ const QuotingModule: React.FC<Props> = ({
         mod.cols || 1,
         mod.rows || 1,
         mod.mullions || [],
+        mod.pocketSliding,
       );
       
       // Draw Engineering Button indicator on Canvas
@@ -4563,6 +4633,9 @@ const QuotingModule: React.FC<Props> = ({
                                   recipeId: r.id,
                                   transoms: [],
                                   overriddenAccessories: processedAccs,
+                                  pocketSliding: isSlidingPocketCompatibleRecipe(r)
+                                    ? currentModForEdit.pocketSliding
+                                    : undefined,
                                   hand:
                                     r.type === "Puerta"
                                       ? currentModForEdit.hand || "left"
@@ -4828,6 +4901,76 @@ const QuotingModule: React.FC<Props> = ({
                         </div>
                       </div>
                     )}
+                    {(() => {
+                      const activeRec = recipes.find((r) => r.id === currentModForEdit.recipeId);
+                      if (!isSlidingPocketCompatibleRecipe(activeRec)) return null;
+                      const ps = currentModForEdit.pocketSliding;
+                      const isActive = Boolean(ps?.enabled && (ps.leftEnabled || ps.rightEnabled));
+                      const modIdxX = currentModForEdit.x - bounds.minX;
+                      const modIdxY = currentModForEdit.y - bounds.minY;
+                      const modW = isManualDim && currentModForEdit.width ? currentModForEdit.width : Number(colSizes[modIdxX] || totalWidth);
+                      const modH = isManualDim && currentModForEdit.height ? currentModForEdit.height : Number(rowSizes[modIdxY] || totalHeight);
+                      const { specs, zocaloFinalMm } = computePocketLeafPreviewMetrics(
+                        activeRec,
+                        modW,
+                        modH,
+                        ps,
+                        aluminum,
+                        (currentModForEdit.leafAlternative || (currentModForEdit.isDVH ? "B" : "A")) as "A" | "B",
+                        currentModForEdit.isDVH,
+                      );
+                      return (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!currentModForEdit.pocketSliding) {
+                                updateModule(editingModuleId!, {
+                                  pocketSliding: {
+                                    enabled: true,
+                                    leftEnabled: true,
+                                    leftOverlapMm: 30,
+                                    leftPocketLeaves: 1,
+                                    rightEnabled: true,
+                                    rightOverlapMm: 30,
+                                    rightPocketLeaves: 1,
+                                  },
+                                });
+                              }
+                              setShowPocketModal(true);
+                            }}
+                            className={`w-full flex items-center justify-between px-4 py-3 rounded-xl border transition-all text-left ${
+                              isActive
+                                ? "bg-emerald-50/70 border-emerald-200 hover:border-emerald-300"
+                                : "bg-white border-slate-200 hover:border-sky-300"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <Columns size={15} className={isActive ? "text-emerald-600" : "text-slate-500"} />
+                              <div>
+                                <div className="text-[10px] font-black uppercase tracking-wider text-slate-800">
+                                  Corrediza en Bolsillo (Pocket)
+                                </div>
+                                <div className="text-[9px] font-semibold text-slate-500">
+                                  {isActive
+                                    ? `${specs.leftEnabled ? `Izq +${formatPocketMm(specs.leftOverlapMm)}mm` : "Izq normal"} · ${specs.rightEnabled ? `Der +${formatPocketMm(specs.rightOverlapMm)}mm` : "Der normal"} · Marco ${formatPocketMm(specs.frameExtendedW)}mm`
+                                    : "Embutida en muro (1 o ambos lados)"}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[9px] font-black uppercase px-2.5 py-1 rounded-lg ${
+                                isActive
+                                  ? "bg-emerald-600 text-white"
+                                  : "bg-slate-100 text-slate-600"
+                              }`}
+                            >
+                              {isActive ? "Activa" : "Configurar"}
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    })()}
                     {(() => {
                       const recipe = recipes.find((r) => r.id === currentModForEdit.recipeId);
                       if (!recipe) return null;
@@ -5791,6 +5934,421 @@ const QuotingModule: React.FC<Props> = ({
           </div>
         </div>
       )}
+      {showPocketModal &&
+        currentModForEdit &&
+        editingModuleId &&
+        (() => {
+          const activeRec = recipes.find((r) => r.id === currentModForEdit.recipeId);
+          if (!isSlidingPocketCompatibleRecipe(activeRec)) return null;
+          const modIdxX = currentModForEdit.x - bounds.minX;
+          const modIdxY = currentModForEdit.y - bounds.minY;
+          const vanoW =
+            isManualDim && currentModForEdit.width
+              ? currentModForEdit.width
+              : Number(colSizes[modIdxX] || totalWidth);
+          const modH =
+            isManualDim && currentModForEdit.height
+              ? currentModForEdit.height
+              : Number(rowSizes[modIdxY] || totalHeight);
+          const effectiveAlt = (currentModForEdit.leafAlternative ||
+            (currentModForEdit.isDVH ? "B" : "A")) as "A" | "B";
+          const ps: PocketSlidingConfig = currentModForEdit.pocketSliding || {
+            enabled: true,
+            leftEnabled: true,
+            leftOverlapMm: 30,
+            leftPocketLeaves: 1,
+            rightEnabled: true,
+            rightOverlapMm: 30,
+            rightPocketLeaves: 1,
+          };
+
+          const updatePocket = (patch: Partial<PocketSlidingConfig>) => {
+            const next: PocketSlidingConfig = { ...ps, ...patch };
+            next.enabled = Boolean(next.leftEnabled || next.rightEnabled);
+            updateModule(editingModuleId, { pocketSliding: next });
+          };
+
+          const preview = computePocketLeafPreviewMetrics(
+            activeRec,
+            vanoW,
+            modH,
+            ps,
+            aluminum,
+            effectiveAlt,
+            currentModForEdit.isDVH,
+          );
+          const { specs, zocaloStandardMm, zocaloFinalMm, glassStandardW, glassFinalW } = preview;
+
+          const pocketSideMode: "izq" | "der" | "ambos" | "none" =
+            ps.leftEnabled && ps.rightEnabled
+              ? "ambos"
+              : ps.leftEnabled
+                ? "izq"
+                : ps.rightEnabled
+                  ? "der"
+                  : "none";
+
+          return (
+            <div className="fixed inset-0 z-[260] flex items-center justify-center p-4 bg-slate-950/45 backdrop-blur-sm animate-in fade-in duration-150">
+              <div className="bg-white w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl p-6 shadow-2xl border border-slate-200 space-y-5">
+                {/* Header minimalista */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 bg-sky-600 rounded-xl flex items-center justify-center text-white shadow-sm">
+                      <Columns size={20} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-black uppercase text-slate-900 tracking-tight">
+                        Corrediza Embutida en Bolsillo (Pocket)
+                      </h3>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        {activeRec?.name} • Luz libre vano W: {formatPocketMm(vanoW)} mm • {specs.numLeaves} {specs.numLeaves === 1 ? "Hoja" : "Hojas"}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="inline-flex rounded-xl bg-slate-100 p-1 border border-slate-200/80">
+                      {(
+                        [
+                          { id: "izq", label: "Solo Izq." },
+                          { id: "ambos", label: "Ambos Lados" },
+                          { id: "der", label: "Solo Der." },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() =>
+                            updatePocket({
+                              leftEnabled: opt.id === "izq" || opt.id === "ambos",
+                              rightEnabled: opt.id === "der" || opt.id === "ambos",
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${
+                            pocketSideMode === opt.id
+                              ? "bg-sky-600 text-white shadow-sm"
+                              : "text-slate-600 hover:text-slate-900"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowPocketModal(false)}
+                      className="w-8 h-8 rounded-lg bg-slate-100 hover:bg-slate-200 flex items-center justify-center text-slate-500 transition-colors"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Alerta de taller si supera barra estándar */}
+                {specs.active && specs.exceedsBarLength && (
+                  <div className="flex items-start gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-amber-900">
+                    <AlertTriangle size={18} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div className="text-xs leading-snug">
+                      <span className="font-black uppercase tracking-wider text-amber-800 block">
+                        Alerta de Taller — Supera Largo de Barra Estándar ({specs.standardBarLengthMm} mm)
+                      </span>
+                      El umbral/dintel extendido alcanza{" "}
+                      <strong>{formatPocketMm(specs.maxFrameCutMm)} mm</strong>. Prever acople de marco o corte especial en obra.
+                    </div>
+                  </div>
+                )}
+
+                {/* Cuerpo 3 columnas: Bolsillo Izquierdo | Resumen & Regla Automática | Bolsillo Derecho */}
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+                  {/* Lado Izquierdo */}
+                  <div
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                      ps.leftEnabled
+                        ? "border-sky-300 bg-sky-50/30"
+                        : "border-slate-200 bg-slate-50/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+                      <div>
+                        <div className="text-[10px] font-black uppercase text-slate-800">
+                          Bolsillo Izquierdo
+                        </div>
+                        <div className="text-[9px] font-semibold text-slate-400">
+                          {ps.leftEnabled ? "Embutido en muro (jamba externa)" : "Sin bolsillo (jamba al filo)"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updatePocket({ leftEnabled: !ps.leftEnabled })}
+                        className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition-colors ${
+                          ps.leftEnabled
+                            ? "bg-sky-600 text-white"
+                            : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                        }`}
+                      >
+                        {ps.leftEnabled ? "Activo" : "Inactivo"}
+                      </button>
+                    </div>
+
+                    <div className={`space-y-2.5 ${!ps.leftEnabled ? "opacity-45 pointer-events-none" : ""}`}>
+                      <div>
+                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                          Solape Muro Izq. (mm)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={ps.leftOverlapMm}
+                          onChange={(e) =>
+                            updatePocket({
+                              leftOverlapMm: Math.max(0, parseFloat(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-sky-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                          Hojas escondidas izq.
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([1, 2] as const).map((cnt) => (
+                            <button
+                              key={`l-leaf-${cnt}`}
+                              type="button"
+                              onClick={() => updatePocket({ leftPocketLeaves: cnt })}
+                              className={`py-1.5 rounded-lg text-[9px] font-black uppercase border transition-colors ${
+                                (ps.leftPocketLeaves || 1) === cnt
+                                  ? "bg-sky-600 text-white border-sky-600"
+                                  : "bg-white text-slate-600 border-slate-200 hover:border-sky-300"
+                              }`}
+                            >
+                              {cnt} {cnt === 1 ? "HOJA" : "HOJAS"}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-white border border-slate-200/80 px-3 py-1.5 text-[10px] font-bold text-slate-600 flex justify-between">
+                      <span>Ext. bolsillo izq.:</span>
+                      <span className="text-sky-700 font-black">
+                        +{formatPocketMm(specs.leftPocketWidthMm)} mm
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Resumen Central & Regla Universal */}
+                  <div className="rounded-xl bg-slate-900 text-white p-4 flex flex-col justify-between gap-3">
+                    <div className="text-center">
+                      <div className="text-[9px] font-black uppercase tracking-widest text-sky-400">
+                        Luz Libre Vano (W)
+                      </div>
+                      <div className="text-2xl font-black tracking-tight mt-0.5">
+                        {formatPocketMm(vanoW)} mm
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-800/80 border border-slate-700 rounded-lg p-2.5 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[9px] font-bold uppercase text-slate-300">
+                          Jamba receta (1 lado):
+                        </span>
+                        <span className="text-xs font-black text-sky-300">
+                          {formatPocketMm(specs.frameJambMm)} mm
+                        </span>
+                      </div>
+                      <div className="text-[9px] text-slate-400 leading-snug">
+                        Lectura automática ({specs.frameJambMm} mm por lado activo). Ambas jambas se conservan en los extremos del bolsillo.
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 text-[10px] bg-slate-800/50 rounded-lg p-2.5 border border-slate-700/70">
+                      <div className="flex justify-between text-slate-300">
+                        <span>Zócalo receta base:</span>
+                        <span className="font-bold">{formatPocketMm(zocaloStandardMm)} mm</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-300">
+                        <span>ΔHoja (recup + solapes) / {specs.numLeaves}:</span>
+                        <span className="font-black">+{formatPocketMm(specs.deltaPerLeafMm)} mm</span>
+                      </div>
+                      <div className="flex justify-between text-white border-t border-slate-700 pt-1 mt-1">
+                        <span className="font-bold">Zócalo / Cabezal Final:</span>
+                        <span className="font-black text-sky-300">
+                          {formatPocketMm(zocaloFinalMm)} mm
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-slate-300">
+                        <span>Vidrio hoja ({formatPocketMm(glassStandardW)} + Δ):</span>
+                        <span className="font-bold text-white">{formatPocketMm(glassFinalW)} mm</span>
+                      </div>
+                      <div className="flex justify-between text-slate-300">
+                        <span>Ext. total umbral/dintel:</span>
+                        <span className="font-bold text-sky-300">
+                          +{formatPocketMm(specs.totalFrameExtensionMm)} mm
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-white border-t border-slate-700 pt-1 mt-1">
+                        <span className="font-bold">Largo Total Marco:</span>
+                        <span className={`font-black ${specs.exceedsBarLength ? "text-amber-300" : "text-indigo-300"}`}>
+                          {formatPocketMm(specs.frameExtendedW)} mm
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Lado Derecho */}
+                  <div
+                    className={`rounded-xl border p-4 flex flex-col justify-between gap-3 transition-colors ${
+                      ps.rightEnabled
+                        ? "border-sky-300 bg-sky-50/30"
+                        : "border-slate-200 bg-slate-50/60"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5">
+                      <div>
+                        <div className="text-[10px] font-black uppercase text-slate-800">
+                          Bolsillo Derecho
+                        </div>
+                        <div className="text-[9px] font-semibold text-slate-400">
+                          {ps.rightEnabled ? "Embutido en muro (jamba externa)" : "Sin bolsillo (jamba al filo)"}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updatePocket({ rightEnabled: !ps.rightEnabled })}
+                        className={`px-3 py-1 rounded-lg text-[9px] font-black uppercase transition-colors ${
+                          ps.rightEnabled
+                            ? "bg-sky-600 text-white"
+                            : "bg-slate-200 text-slate-600 hover:bg-slate-300"
+                        }`}
+                      >
+                        {ps.rightEnabled ? "Activo" : "Inactivo"}
+                      </button>
+                    </div>
+
+                    <div className={`space-y-2.5 ${!ps.rightEnabled ? "opacity-45 pointer-events-none" : ""}`}>
+                      <div>
+                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                          Solape Muro Der. (mm)
+                        </label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="1"
+                          value={ps.rightOverlapMm}
+                          onChange={(e) =>
+                            updatePocket({
+                              rightOverlapMm: Math.max(0, parseFloat(e.target.value) || 0),
+                            })
+                          }
+                          className="w-full h-9 px-3 rounded-lg border border-slate-200 bg-white text-xs font-black text-slate-800 outline-none focus:border-sky-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[9px] font-black uppercase tracking-wider text-slate-500 mb-1">
+                          Hojas escondidas der.
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {([1, 2] as const).map((cnt) => (
+                            <button
+                              key={`r-leaf-${cnt}`}
+                              type="button"
+                              onClick={() => updatePocket({ rightPocketLeaves: cnt })}
+                              className={`py-1.5 rounded-lg text-[9px] font-black uppercase border transition-colors ${
+                                (ps.rightPocketLeaves || 1) === cnt
+                                  ? "bg-sky-600 text-white border-sky-600"
+                                  : "bg-white text-slate-600 border-slate-200 hover:border-sky-300"
+                              }`}
+                            >
+                              {cnt} {cnt === 1 ? "HOJA" : "HOJAS"}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg bg-white border border-slate-200/80 px-3 py-1.5 text-[10px] font-bold text-slate-600 flex justify-between">
+                      <span>Ext. bolsillo der.:</span>
+                      <span className="text-sky-700 font-black">
+                        +{formatPocketMm(specs.rightPocketWidthMm)} mm
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Esquemas 2D en Planta y Alzado conectados en tiempo real */}
+                <div className="space-y-4">
+                  <EsquemaPlantaHojaEscindida
+                    anchoVano={vanoW}
+                    altoVano={modH}
+                    cantidadHojas={specs.numLeaves}
+                    anchoZocaloFinal={zocaloFinalMm}
+                    solapeIzq={specs.leftOverlapMm}
+                    solapeDer={specs.rightOverlapMm}
+                    sinJambaIzq={specs.leftEnabled}
+                    sinJambaDer={specs.rightEnabled}
+                    anchoJambaLinea={specs.frameJambMm}
+                    extIzqMm={specs.leftPocketWidthMm}
+                    extDerMm={specs.rightPocketWidthMm}
+                    largoTotalMarcoMm={specs.frameExtendedW}
+                    hojasEscondidasIzq={specs.leftPocketLeaves}
+                    hojasEscondidasDer={specs.rightPocketLeaves}
+                    standardBarLengthMm={specs.standardBarLengthMm}
+                    exceedsBarLength={specs.exceedsBarLength}
+                  />
+                  <EsquemaAlzadoHojaEscindida
+                    anchoVano={vanoW}
+                    altoVano={modH}
+                    cantidadHojas={specs.numLeaves}
+                    anchoZocaloFinal={zocaloFinalMm}
+                    solapeIzq={specs.leftOverlapMm}
+                    solapeDer={specs.rightOverlapMm}
+                    sinJambaIzq={specs.leftEnabled}
+                    sinJambaDer={specs.rightEnabled}
+                    anchoJambaLinea={specs.frameJambMm}
+                    extIzqMm={specs.leftPocketWidthMm}
+                    extDerMm={specs.rightPocketWidthMm}
+                    largoTotalMarcoMm={specs.frameExtendedW}
+                    hojasEscondidasIzq={specs.leftPocketLeaves}
+                    hojasEscondidasDer={specs.rightPocketLeaves}
+                    standardBarLengthMm={specs.standardBarLengthMm}
+                    exceedsBarLength={specs.exceedsBarLength}
+                  />
+                </div>
+
+                {/* Footer minimalista */}
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-slate-100 pt-3">
+                  <p className="text-[10px] text-slate-500">
+                    Mantiene cruces y jambas verticales intactas. Se suma jamba + solape de cada lado activo distribuido entre las {specs.numLeaves} {specs.numLeaves === 1 ? "hoja" : "hojas"} y se extiende umbral/dintel para el bolsillo.
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateModule(editingModuleId, { pocketSliding: undefined });
+                        setShowPocketModal(false);
+                      }}
+                      className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-black uppercase tracking-wider transition-colors"
+                    >
+                      Desactivar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowPocketModal(false)}
+                      className="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-sky-700 text-white text-[10px] font-black uppercase tracking-wider shadow-sm transition-colors"
+                    >
+                      Aplicar y Cerrar
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
     </div>
   );
 };

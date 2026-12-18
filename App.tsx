@@ -1170,7 +1170,23 @@ const App: React.FC = () => {
           ...x,
           id: x.master_ref || x.id,
         })),
-        recipes: cleanData(recRes.data).map((x) => x.data),
+        recipes: cleanData(recRes.data).map((x) => {
+          const raw = x.data || {};
+          const colVal = x.jamba_1_lado_mm ?? raw.jamba_1_lado_mm ?? raw.jamba1LadoMm;
+          const parsedJamba =
+            colVal !== undefined &&
+            colVal !== null &&
+            colVal !== "" &&
+            Number.isFinite(Number(colVal)) &&
+            Number(colVal) >= 0
+              ? Number(colVal)
+              : 0;
+          return {
+            ...raw,
+            jamba_1_lado_mm: parsedJamba,
+            jamba1LadoMm: parsedJamba,
+          };
+        }),
         config: confRes.data ? confRes.data.config_data : null,
         quotes: cleanData(quoRes.data).map((x) => ({
           id: x.id,

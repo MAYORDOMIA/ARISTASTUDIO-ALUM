@@ -922,17 +922,32 @@ const ProductRecipeEditor: React.FC<Props> = ({
     setEditingId(newRecipe.id);
     if (isSupabaseConfigured && userId) {
       try {
-        await supabase.from("recetas_usuario").upsert(
-          [
-            {
-              user_id: userId,
-              master_ref: newRecipe.id,
-              name: newRecipe.name || "Sin nombre",
-              data: newRecipe,
-            },
-          ],
-          { onConflict: "user_id,master_ref" },
-        );
+        const row: Record<string, any> = {
+          user_id: userId,
+          master_ref: newRecipe.id,
+          name: newRecipe.name || "Sin nombre",
+          jamba_1_lado_mm:
+            newRecipe.jamba1LadoMm !== undefined &&
+            newRecipe.jamba1LadoMm !== null &&
+            Number.isFinite(Number(newRecipe.jamba1LadoMm))
+              ? Number(newRecipe.jamba1LadoMm)
+              : null,
+          data: newRecipe,
+        };
+        const { error } = await supabase
+          .from("recetas_usuario")
+          .upsert([row], { onConflict: "user_id,master_ref" });
+        if (
+          error &&
+          (error.code === "42703" ||
+            error.code === "PGRST204" ||
+            /jamba_1_lado_mm/i.test(error.message || ""))
+        ) {
+          const { jamba_1_lado_mm: _omit, ...fallbackRow } = row;
+          await supabase
+            .from("recetas_usuario")
+            .upsert([fallbackRow], { onConflict: "user_id,master_ref" });
+        }
       } catch (err: any) {
         console.warn("Aviso al sincronizar receta importada:", err?.message || err);
       }
@@ -965,6 +980,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
       glassFormulaW: "W - 50",
       glassFormulaH: "H - 50",
       isLocked: false,
+      jamba_1_lado_mm: 0,
+      jamba1LadoMm: 0,
       transomThickness: 100,
     };
     setRecipes([...recipes, newRecipe]);
@@ -989,15 +1006,33 @@ const ProductRecipeEditor: React.FC<Props> = ({
     setIsSaving(true);
     if (isSupabaseConfigured && userId) {
       try {
-        const recetaFormateada = {
+        const recetaFormateada: Record<string, any> = {
           user_id: userId,
           master_ref: recipe.id,
           name: recipe.name || "Sin nombre",
+          jamba_1_lado_mm:
+            recipe.jamba1LadoMm !== undefined &&
+            recipe.jamba1LadoMm !== null &&
+            Number.isFinite(Number(recipe.jamba1LadoMm))
+              ? Number(recipe.jamba1LadoMm)
+              : null,
           data: recipe,
         };
-        const { error } = await supabase
+        let { error } = await supabase
           .from("recetas_usuario")
           .upsert([recetaFormateada], { onConflict: "user_id,master_ref" });
+        if (
+          error &&
+          (error.code === "42703" ||
+            error.code === "PGRST204" ||
+            /jamba_1_lado_mm/i.test(error.message || ""))
+        ) {
+          const { jamba_1_lado_mm: _omit, ...fallbackRow } = recetaFormateada;
+          const retry = await supabase
+            .from("recetas_usuario")
+            .upsert([fallbackRow], { onConflict: "user_id,master_ref" });
+          error = retry.error;
+        }
         if (error) throw error;
         console.log("Receta sincronizada con la nube con éxito.");
       } catch (err: any) {
@@ -1657,7 +1692,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                     <div className="flex flex-wrap xl:flex-nowrap items-start xl:items-center gap-4">
                       <div className="flex-1 min-w-[250px] w-full">
                         <input
-                          className={`text-2xl font-black uppercase tracking-tighter transition-colors text-slate-800 focus:outline-none bg-transparent w-full text-ellipsis overflow-hidden`}
+                          disabled={Boolean(recipe.isLocked)}
+                          className={`text-2xl font-black uppercase tracking-tighter transition-colors text-slate-800 focus:outline-none bg-transparent w-full text-ellipsis overflow-hidden disabled:opacity-70 disabled:cursor-not-allowed`}
                           value={recipe.name || ""}
                           onChange={(e) =>
                             updateRecipe(recipe.id, {
@@ -1667,6 +1703,25 @@ const ProductRecipeEditor: React.FC<Props> = ({
                         />
                       </div>
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateRecipe(recipe.id, { isLocked: !recipe.isLocked })
+                          }
+                          className={`px-4 py-4 rounded-2xl transition-all border shadow-md flex items-center gap-2 font-black text-[10px] uppercase tracking-widest active:scale-95 ${
+                            recipe.isLocked
+                              ? "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100"
+                              : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                          }`}
+                          title={
+                            recipe.isLocked
+                              ? "Receta bloqueada (clic para desbloquear encabezado)"
+                              : "Bloquear encabezado de receta"
+                          }
+                        >
+                          {recipe.isLocked ? <Lock size={16} /> : <Unlock size={16} />}
+                          {recipe.isLocked ? "BLOQUEADA" : "CANDADO"}
+                        </button>
                         <button
                           onClick={() => {
                             const newId = Date.now().toString();
@@ -1706,9 +1761,10 @@ const ProductRecipeEditor: React.FC<Props> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="flex flex-wrap gap-4 items-center">
+                    <div className="flex flex-wrap gap-3 items-center">
                       <button
                         type="button"
+                        disabled={Boolean(recipe.isLocked)}
                         onClick={() => {
                           const nextComp = !isComplementaryRecipe(recipe);
                           updateRecipe(recipe.id, {
@@ -1717,7 +1773,7 @@ const ProductRecipeEditor: React.FC<Props> = ({
                             type: nextComp ? "Complementaria" : "Ventana",
                           });
                         }}
-                        className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all border ${
+                        className={`px-3 py-2 rounded-xl text-[9px] font-black uppercase tracking-wider flex items-center gap-1.5 transition-all border disabled:opacity-60 disabled:cursor-not-allowed ${
                           isComplementaryRecipe(recipe)
                             ? "bg-purple-600 text-white border-purple-700 shadow-md"
                             : "bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200"
@@ -1730,7 +1786,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                       </button>
 
                       <select
-                        className={`border rounded-xl px-4 py-2 text-[10px] font-black uppercase outline-none ${
+                        disabled={Boolean(recipe.isLocked)}
+                        className={`border rounded-xl px-4 py-2 text-[10px] font-black uppercase outline-none disabled:opacity-60 disabled:cursor-not-allowed ${
                           isComplementaryRecipe(recipe)
                             ? "bg-purple-50 border-purple-200 text-purple-700"
                             : "bg-slate-50 border-slate-100 text-sky-600"
@@ -1764,6 +1821,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                       </select>
                       <div
                         className={`flex items-center gap-2 px-3 py-2 rounded-xl border ${
+                          recipe.isLocked ? "opacity-70" : ""
+                        } ${
                           isComplementaryRecipe(recipe)
                             ? "bg-purple-50/60 border-purple-200/70"
                             : "bg-sky-50/50 border-sky-100/50"
@@ -1779,12 +1838,13 @@ const ProductRecipeEditor: React.FC<Props> = ({
                           Línea:
                         </span>
                         <input
+                          disabled={Boolean(recipe.isLocked)}
                           placeholder={
                             isComplementaryRecipe(recipe)
                               ? "ALUAR / HIDRO / UNIVERSAL"
                               : "LÍNEA"
                           }
-                          className={`bg-transparent border-none text-[10px] font-black uppercase outline-none ${
+                          className={`bg-transparent border-none text-[10px] font-black uppercase outline-none disabled:cursor-not-allowed ${
                             isComplementaryRecipe(recipe)
                               ? "text-purple-700 w-32"
                               : "text-sky-600 w-24"
@@ -1800,7 +1860,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                       {!isComplementaryRecipe(recipe) && (
                         <>
                           <select
-                            className="bg-slate-50 border border-slate-100 rounded-xl px-4 py-2 text-[10px] font-black uppercase outline-none"
+                            disabled={Boolean(recipe.isLocked)}
+                            className="bg-slate-50 border border-slate-100 rounded-xl px-4 py-2 text-[10px] font-black uppercase outline-none disabled:opacity-60 disabled:cursor-not-allowed"
                             value={recipe.visualType || ""}
                             onChange={(e) =>
                               updateRecipe(recipe.id, { visualType: e.target.value })
@@ -1818,7 +1879,9 @@ const ProductRecipeEditor: React.FC<Props> = ({
                             ))}
                           </select>
                           <div
-                            className={`flex items-center gap-2 px-3 py-2 bg-emerald-50/50 rounded-xl border border-emerald-100/50 `}
+                            className={`flex items-center gap-2 px-3 py-2 bg-emerald-50/50 rounded-xl border border-emerald-100/50 ${
+                              recipe.isLocked ? "opacity-70" : ""
+                            }`}
                           >
                             <span className="text-[8px] font-black text-emerald-600 uppercase tracking-widest">
                               Cant. Hojas:
@@ -1828,7 +1891,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                               min="1"
                               max="10"
                               placeholder="Auto"
-                              className="bg-transparent border-none text-[10px] font-black uppercase text-emerald-700 outline-none w-12 text-center"
+                              disabled={Boolean(recipe.isLocked)}
+                              className="bg-transparent border-none text-[10px] font-black uppercase text-emerald-700 outline-none w-12 text-center disabled:cursor-not-allowed"
                               value={recipe.leaves || ""}
                               onChange={(e) =>
                                 updateRecipe(recipe.id, {
@@ -1839,16 +1903,57 @@ const ProductRecipeEditor: React.FC<Props> = ({
                               }
                             />
                           </div>
+                          <div
+                            className={`flex items-center gap-2 px-3 py-2 rounded-xl border transition-colors ${
+                              recipe.isLocked
+                                ? "bg-slate-100/80 border-slate-200 opacity-70"
+                                : "bg-slate-50 border-slate-200/80"
+                            }`}
+                            title="Descuento / espesor que aporta 1 sola jamba lateral (ej: 39 en Módena 45, 22.5 en A30)"
+                          >
+                            <span className="text-[8px] font-black text-slate-500 uppercase tracking-widest whitespace-nowrap">
+                              JAMBA (1 LADO) MM
+                            </span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.5"
+                              placeholder="0"
+                              disabled={Boolean(recipe.isLocked)}
+                              className="bg-transparent border-none text-[10px] font-black text-sky-600 outline-none w-14 text-center disabled:cursor-not-allowed disabled:text-slate-400"
+                              value={recipe.jamba_1_lado_mm ?? recipe.jamba1LadoMm ?? 0}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                if (raw === "") {
+                                  updateRecipe(recipe.id, {
+                                    jamba_1_lado_mm: 0,
+                                    jamba1LadoMm: 0,
+                                  });
+                                  return;
+                                }
+                                const parsed = parseFloat(raw);
+                                const safeVal =
+                                  Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                                updateRecipe(recipe.id, {
+                                  jamba_1_lado_mm: safeVal,
+                                  jamba1LadoMm: safeVal,
+                                });
+                              }}
+                            />
+                          </div>
                           {isTubeType && (
                             <div
-                              className={`flex items-center gap-2 px-3 py-2 bg-amber-50/50 rounded-xl border border-amber-200 animate-in zoom-in`}
+                              className={`flex items-center gap-2 px-3 py-2 bg-amber-50/50 rounded-xl border border-amber-200 animate-in zoom-in ${
+                                recipe.isLocked ? "opacity-70" : ""
+                              }`}
                             >
                               <span className="text-[8px] font-black text-amber-600 uppercase tracking-widest">
                                 Espesor (mm):
                               </span>
                               <input
                                 type="number"
-                                className="bg-transparent border-none text-[10px] font-black text-amber-700 outline-none w-16 text-center"
+                                disabled={Boolean(recipe.isLocked)}
+                                className="bg-transparent border-none text-[10px] font-black text-amber-700 outline-none w-16 text-center disabled:cursor-not-allowed"
                                 value={recipe.transomThickness || 100}
                                 onChange={(e) =>
                                   updateRecipe(recipe.id, {
@@ -1863,7 +1968,9 @@ const ProductRecipeEditor: React.FC<Props> = ({
                     </div>
                   </div>
                   <button
+                    disabled={Boolean(recipe.isLocked)}
                     onClick={async () => {
+                      if (recipe.isLocked) return;
                       if (confirm("¿Eliminar sistema?")) {
                         const idToDelete = recipe.id;
                         setRecipes(recipes.filter((r) => r.id !== idToDelete));
@@ -1884,7 +1991,8 @@ const ProductRecipeEditor: React.FC<Props> = ({
                         }
                       }
                     }}
-                    className="shrink-0 p-4 bg-slate-50 text-slate-300 rounded-2xl hover:text-red-500 border border-slate-100 transition-colors"
+                    className="shrink-0 p-4 bg-slate-50 text-slate-300 rounded-2xl hover:text-red-500 border border-slate-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-300"
+                    title={recipe.isLocked ? "Desbloqueá el candado para eliminar" : "Eliminar sistema"}
                   >
                     <Trash2 size={20} />
                   </button>

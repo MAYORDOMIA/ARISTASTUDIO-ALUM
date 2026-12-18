@@ -28,6 +28,10 @@ import {
   getBaseRecipeMosquiteroSpec,
   evaluateAssembledMosquiteroProfileCut,
   formatCompositeName,
+  resolvePocketSlidingSpecs,
+  createPocketJambQtyResolver,
+  evaluatePocketProfileCut,
+  resolvePocketProfileDefinition,
 } from "../services/calculator";
 import { resolveSelectedTapajuntasProfile } from "../services/tapajuntasHelper";
 import { supabase, isSupabaseConfigured } from "../src/services/supabaseClient";
@@ -194,6 +198,16 @@ const ObrasModule: React.FC<Props> = ({
         }
 
         const effectiveAlt = mod.leafAlternative || (mod.isDVH ? "B" : "A");
+        const pocketSpecs = resolvePocketSlidingSpecs(
+          recipe,
+          modW,
+          modH,
+          mod.pocketSliding,
+          aluminum,
+          effectiveAlt as "A" | "B",
+        );
+        const resolvePocketQty = createPocketJambQtyResolver(pocketSpecs);
+
         const activeProfiles = (recipe.profiles || []).filter(rp => {
           if (rp.alternative && rp.alternative !== effectiveAlt) return false;
           const r = rp.role?.toLowerCase() || "";
@@ -223,15 +237,21 @@ const ObrasModule: React.FC<Props> = ({
           if (!isMosquiteroRecipe(recipe) && isMosq && (!item.extras?.mosquitero || item.extras?.mosquiteroRecipeId)) return;
           if (isMosquiteroRecipe(recipe) && isMosquiteroTransomRole(rp.role) && (!mod.transoms || mod.transoms.length === 0)) return;
           
-          const pDef = aluminum.find((a) => a.id === rp.profileId);
+          const pDef = resolvePocketProfileDefinition(
+            rp,
+            pocketSpecs,
+            recipe,
+            aluminum,
+            effectiveAlt as "A" | "B",
+          );
           if (!pDef) return;
           const isTJ =
             role.includes("tapa") ||
             String(pDef.code || "").toUpperCase().includes("TJ") ||
             pDef.id === recipe.defaultTapajuntasProfileId;
           if (isTJ) return;
-          let cutLen = evaluateFormula(rp.formula, modW, modH);
-          let finalQty = rp.quantity;
+          let cutLen = evaluatePocketProfileCut(rp, pocketSpecs, modH);
+          let finalQty = resolvePocketQty(rp, rp.quantity);
 
           // Integrar Override de Corte Completo Piel de Vidrio para Consolidado Maestro
           if (recipe.type === "Piel de Vidrio") {
@@ -258,6 +278,8 @@ const ObrasModule: React.FC<Props> = ({
                 finalQty = rp.quantity * (currentCols * currentRows);
              }
           }
+
+          if (cutLen <= 0 || finalQty <= 0) return;
 
           const totalCutLen =
             (cutLen + config.discWidth) * finalQty * item.quantity;
@@ -479,7 +501,9 @@ const ObrasModule: React.FC<Props> = ({
             const trProf = aluminum.find((p) => p.id === (activeTransomId || t.profileId));
             if (trProf) {
               let f = t.formula || recipeTransomFormula;
-              let cutLen = evaluateFormula(f, modW, modH);
+              let cutLen =
+                evaluateFormula(f, modW, modH) +
+                (f.toUpperCase().includes("W") ? pocketSpecs.deltaPerLeafMm : 0);
               let qty = recipeTransomQty;
               if (recipe.type === "Piel de Vidrio") {
                 const currentCols = mod.mullions && mod.mullions.length > 0 ? mod.mullions.length + 1 : (mod.cols || 1);
@@ -546,11 +570,12 @@ const ObrasModule: React.FC<Props> = ({
         if (!visualType.includes("guillotin") && (visualType.includes("sliding") || numLeaves > 1)) leafBaseW = adjustedW / numLeaves;
         const isDVH = Boolean(mod.isDVH || mod.dvhCameraId);
         const gWForm = isDVH && recipe.dvhFormulaW ? recipe.dvhFormulaW : (recipe.glassFormulaW || "W");
-        const gW = evaluateFormula(
-          gWForm,
-          leafBaseW,
-          adjustedH
-        );
+        const gW =
+          evaluateFormula(
+            gWForm,
+            leafBaseW,
+            adjustedH
+          ) + pocketSpecs.deltaPerLeafMm;
 
         const transomGlassDeduction =
           isDVH && recipe.dvhTransomGlassDeduction !== undefined
@@ -624,7 +649,10 @@ const ObrasModule: React.FC<Props> = ({
               // Ignore if it's already counted as a slat OR not an "ml" panel.
               const slatId = mod.slatProfileIds?.[pIdx];
               if (bp && bp.unit === "ml" && !slatId) {
-                const leafW = !visualType.includes("guillotin") && (visualType.includes("sliding") || numLeaves > 1) ? modW / numLeaves : modW;
+                const leafW =
+                  (!visualType.includes("guillotin") && (visualType.includes("sliding") || numLeaves > 1)
+                    ? modW / numLeaves
+                    : modW) + pocketSpecs.deltaPerLeafMm;
                 const totalCutLen = (leafW + config.discWidth) * numLeaves * item.quantity;
                 const weight = (totalCutLen / 1000) * (bp.weightPerMeter || 0);
                 const existing = summary.get(bp.id) || {

@@ -275,8 +275,21 @@ export interface ProductRecipe {
   mosquiteroFormulaW?: string;
   mosquiteroFormulaH?: string;
   leaves?: number;
+  jamba_1_lado_mm?: number;
+  jamba1LadoMm?: number;
   mullionOptions?: string[];
   transomOptions?: string[];
+}
+
+export interface PocketSlidingConfig {
+  enabled: boolean;
+  leftEnabled: boolean;
+  leftOverlapMm: number;
+  leftPocketLeaves?: 1 | 2;
+  rightEnabled: boolean;
+  rightOverlapMm: number;
+  rightPocketLeaves?: 1 | 2;
+  frameJambMm?: number;
 }
 
 export interface MeasurementModule {
@@ -320,6 +333,7 @@ export interface MeasurementModule {
   }>;
   hasFrostedFilm?: boolean;
   hasPolishedEdge?: boolean;
+  pocketSliding?: PocketSlidingConfig;
 }
 
 export interface QuoteItemBreakdown {
@@ -402,6 +416,17 @@ export type StockMovementType =
 export type CounterDocumentType = "venta" | "presupuesto" | "nota_credito";
 
 export type DeliveryStatus = "entregado" | "parcial" | "pendiente";
+
+export type StockPaymentMethod = "efectivo" | "transferencia" | "cuenta_corriente";
+export type StockPaymentStatus = "pagado" | "pendiente" | "parcial";
+
+export interface StockPaymentRecord {
+  id: string;
+  date: string;
+  amount: number;
+  method: "efectivo" | "transferencia";
+  note?: string;
+}
 
 export interface StockClient {
   id: string;
@@ -511,6 +536,10 @@ export interface CounterSale {
   clientPhone?: string;
   deliveryStatus?: DeliveryStatus;
   deliveries?: StockDeliveryRecord[];
+  paymentMethod?: StockPaymentMethod;
+  paymentStatus?: StockPaymentStatus;
+  paidAmount?: number;
+  payments?: StockPaymentRecord[];
   items: CounterSaleItem[];
   marginPercentage: number;
   discountPercentage: number;
